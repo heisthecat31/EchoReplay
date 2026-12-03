@@ -1606,6 +1606,39 @@ void BuildWires() {
             AddTrail(g.wires, pts, 0xFFFFF0E0u, true);
         }
     }
+    for (size_t d = 1; d < part.discs.size(); ++d) {   // the other discs in play (a lobby has several)
+        V3 p2, v2;
+        Q4 o2;
+        if (SampleDiscTrack(part.discs[d], lt, p2, o2, v2)) AddDisc(g.wires, p2, o2, 0xFFFFFFFFu, true);
+    }
+}
+
+// A disc's speed at t: its recorded velocity, or (where that is missing) how far it went in a tenth of a second.
+float DiscSpeed(const std::vector<BodyKey>& track, double t, V3 vel) {
+    float s = Len(vel);
+    V3 a, b, va, vb;
+    Q4 qa, qb;
+    if (s < 0.05f && SampleDiscTrack(track, t - 0.05, a, qa, va) && SampleDiscTrack(track, t + 0.05, b, qb, vb)) s = Len(b - a) / 0.1f;
+    return s;
+}
+
+// Who last had this disc before `t`: the nearest hand within reach of it, looking back up to `back` seconds.
+int LastToucherOf(const Part& part, const std::vector<BodyKey>& track, double t, double& when, double back) {
+    for (double k = t; k > t - back && k >= 0; k -= 1 / 30.0) {
+        V3 dp, dv;
+        Q4 dq;
+        if (!SampleDiscTrack(track, k, dp, dq, dv)) continue;
+        int best = -1;
+        float bestD = 0.35f;
+        for (size_t i = 0; i < part.players.size(); ++i) {
+            PlayerPose q;
+            if (!SamplePlayer(part.players[i], k, q)) continue;
+            const float d = std::min(Len(q.lhand - dp), Len(q.rhand - dp));
+            if (d < bestD) bestD = d, best = int(i);
+        }
+        if (best >= 0) return when = k, best;
+    }
+    return -1;
 }
 
 std::string PlayerName(int idx) {
@@ -1642,14 +1675,17 @@ void HoverInfo() {
     int who = -1;
     float bestD = reach;
     bool disc = false;
+    size_t which = 0;   // which of part.discs
     V3 dp, dv;
     Q4 dq;
-    if (SampleDisc(part, lt, dp, dq, dv)) {
+    for (size_t k = 0; k < std::max<size_t>(part.discs.size(), 1); ++k) {
+        V3 p2, v2;
+        Q4 q2;
+        if (!(k == 0 ? SampleDisc(part, lt, p2, q2, v2) : SampleDiscTrack(part.discs[k], lt, p2, q2, v2))) continue;
         ImVec2 sp;
-        if (Project(dp, sp)) {
-            const float d = sqrtf((sp.x - m.x) * (sp.x - m.x) + (sp.y - m.y) * (sp.y - m.y));
-            if (d < reach * 0.7f) disc = true, bestD = d;
-        }
+        if (!Project(p2, sp)) continue;
+        const float d = sqrtf((sp.x - m.x) * (sp.x - m.x) + (sp.y - m.y) * (sp.y - m.y));
+        if (d < reach * 0.7f && (!disc || d < bestD)) disc = true, bestD = d, which = k, dp = p2, dv = v2, dq = q2;
     }
     if (g.show_players) {
         for (size_t i = 0; i < part.players.size(); ++i) {
@@ -1668,11 +1704,16 @@ void HoverInfo() {
     ImGui::BeginTooltip();
     if (disc) {
         ImGui::PushFont(g.font_big);
-        ImGui::TextUnformatted("Disc");
+        if (part.discs.size() > 1) ImGui::Text("Disc %d of %d", int(which) + 1, int(part.discs.size()));
+        else ImGui::TextUnformatted("Disc");
         ImGui::PopFont();
-        ImGui::Text("Speed  %.1f m/s", Len(dv));
+        const std::vector<BodyKey>& track = part.discs.empty() ? part.disc : part.discs[which];
+        const float speed = DiscSpeed(track, lt, dv);
+        if (speed < 0.3f) ImGui::Text("Speed  %.1f m/s  (at rest)", speed);
+        else ImGui::Text("Speed  %.1f m/s  (%.0f km/h)", speed, speed * 3.6f);
         const Event* goal = nullptr;   // the latest goal so far: the disc's speed when it went in
         for (const Event& e : part.events) {
+            if (which != 0) break;   // goals are the main disc's
             if (e.t > lt) break;
             if (e.kind == ERV_EVENT_GOAL) goal = &e;
         }
@@ -1682,7 +1723,7 @@ void HoverInfo() {
                 ImGui::TextDisabled("by %s, %.0f s ago", part.players[goal->a].name.c_str(), lt - goal->t);
         }
         double when = 0;
-        const int last = LastToucher(part, lt, when, 30.0);
+        const int last = which == 0 ? LastToucher(part, lt, when, 30.0) : LastToucherOf(part, track, lt, when, 30.0);
         if (last >= 0) {
             const bool holding = lt - when < 0.05;
             ImGui::TextColored(TeamCol(part.players[last].team), "%s %s", holding ? "Held by" : "Last touched by", part.players[last].name.c_str());
@@ -2099,8 +2140,11 @@ void PlayerScreen(double now, float dt) {
                 if (SamplePlayer(part.players[i], LocalT(), pp)) team_now[j] = -1;
                 else team_now[i] = -1;
             }
+    // A social lobby has no blue / orange: everyone, the recorder included, is in the lobby (team 2, ERV_TEAM_OTHER).
+    const bool lobby = part.level_name.rfind("mpl_lobby", 0) == 0;
     for (int team : {0, 1, 2}) {
-        ImGui::TextColored(team == 2 ? kGrey : TeamCol(uint32_t(team)), team == 0 ? "BLUE" : team == 1 ? "ORANGE" : "SPECTATORS");
+        if (lobby && team < 2 && std::find(team_now.begin(), team_now.end(), team) == team_now.end()) continue;
+        ImGui::TextColored(team == 2 ? kGrey : TeamCol(uint32_t(team)), team == 0 ? "BLUE" : team == 1 ? "ORANGE" : lobby ? "SOCIAL" : "SPECTATORS");
         bool any = false;
         for (size_t i = 0; i < part.players.size(); ++i) {
             const PlayerTrack& p = part.players[i];
@@ -2113,9 +2157,11 @@ void PlayerScreen(double now, float dt) {
             if (ImGui::Checkbox("##v", &vis)) g.hidden[i] = !vis;
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Show / hide");
             ImGui::SameLine();
-            ImGui::PushStyleColor(ImGuiCol_Text, present && team < 2 ? TeamCol(uint32_t(team)) : ImVec4{0.5f, 0.5f, 0.55f, 1});
+            ImGui::PushStyleColor(ImGuiCol_Text, present && team < 2 ? TeamCol(uint32_t(team)) : present && lobby ? ImVec4{0.9f, 0.9f, 0.92f, 1} : ImVec4{0.5f, 0.5f, 0.55f, 1});
             const std::string label = (i < 9 ? std::to_string(i + 1) + "  " : "   ") + p.name + (p.recorder && p.guessed ? "  (team guessed)" : "");
-            if (ImGui::Selectable(label.c_str(), g.focus == int(i), ImGuiSelectableFlags_AllowDoubleClick)) {
+            // AllowOverlap: the row spans the panel's width and the mute button sits on it; without the flag the row
+            // takes every click and the button only shows its tooltip.
+            if (ImGui::Selectable(label.c_str(), g.focus == int(i), ImGuiSelectableFlags_AllowDoubleClick | ImGuiSelectableFlags_AllowOverlap)) {
                 g.focus = int(i);
                 g.mode = ImGui::IsMouseDoubleClicked(0) ? CamMode::Pov : CamMode::Follow;
             }
@@ -2540,6 +2586,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
                 std::to_string(Now() - t0) + " s, files served " + std::to_string(gamefiles::FilesServed()) + ", read failures " +
                 std::to_string(gamefiles::ReadFailures()));
             for (const std::string& sec : g.levels.sections()) say("  section " + sec);
+            for (const std::string& note : g.levels.section_notes()) say("  section note: " + note);
             if (ok) {
                 g.renderer->set_game_view(true);
                 g.renderer->set_view_layers(0);

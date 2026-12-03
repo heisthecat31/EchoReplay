@@ -189,6 +189,13 @@ bool LoadPart(const std::filesystem::path& file, Part& part, std::string& error)
         const double d = TrackTravel(keys) * ((key >> 48) == 1 ? 4.0 : 1.0);
         if (d > bestTravel) bestTravel = d, part.disc = keys;
     }
+    // every disc: component 0's tracks (the reader splits one id the game reuses for several discs), the main first
+    if (!part.disc.empty()) part.discs.push_back(part.disc);
+    for (auto& [key, keys] : otherBodies) {
+        if ((key >> 48) != 1 || (key & 0xFFFF) != 0 || keys.size() < 10 || TrackTravel(keys) < 1.0) continue;
+        if (keys.front().t == part.disc.front().t && keys.size() == part.disc.size()) continue;   // the main one
+        part.discs.push_back(keys);
+    }
 
     for (PlayerTrack& p : part.players) {
         if (!p.pose.empty()) p.first = p.pose.front().t, p.last = p.pose.back().t;
@@ -422,6 +429,23 @@ bool SamplePlayer(const PlayerTrack& p, double t, PlayerPose& o) {
     o.stunned = false;
     for (const auto& s : p.stunned)
         if (t >= s.first && t <= s.second) o.stunned = true;
+    return true;
+}
+
+bool SampleDiscTrack(const std::vector<BodyKey>& k, double t, V3& pos, Q4& ori, V3& vel) {
+    if (k.empty() || t < k.front().t - 0.25 || t > k.back().t + 0.25) return false;
+    size_t j = Upper(k, t);
+    const BodyKey& a = k[j == 0 ? 0 : j - 1];
+    const BodyKey& b = k[j >= k.size() ? k.size() - 1 : j];
+    if (b.t - a.t > 1.0) {   // a gap: the disc was somewhere else, hold the nearer end rather than slide across
+        const BodyKey& n = t - a.t < b.t - t ? a : b;
+        pos = n.com, ori = n.ori, vel = n.vel;
+        return true;
+    }
+    const float u = std::clamp(Mix(a.t, b.t, t), 0.f, 1.f);
+    pos = Lerp(a.com, b.com, u);
+    ori = Slerp(a.ori, b.ori, u);
+    vel = Lerp(a.vel, b.vel, u);
     return true;
 }
 

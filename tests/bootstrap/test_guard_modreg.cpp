@@ -45,18 +45,18 @@ TEST_CASE("a build the registry was read from is accepted, and every deviation f
     CHECK(Verdict(Good(), &why) == replay::BuildVerdict::Accept);
     CHECK(why.find(replay::ExpectedMd5()) != std::string::npos);
 
-    SUBCASE("a different executable") {
+    SUBCASE("a different md5 with the right build string is accepted (the md5 is advisory)") {
+        // A re-hashed or lightly patched copy of the same build: the build string identifies it,
+        // and VerifySite still checks every site before it is patched.
         replay::BuildIdentity id = Good();
-        // A second, different build of the same game installed side by side is a real case, and
-        // targeting it by accident is exactly the mistake this refusal exists for.
         std::memcpy(id.md5, "7d2eb1fc00000000000000000000dead", replay::kMd5HexChars);
-        CHECK(Verdict(id, &why) == replay::BuildVerdict::RefuseWrongBuild);
+        CHECK(Verdict(id, &why) == replay::BuildVerdict::Accept);
         CHECK(why.find("7d2eb1fc") != std::string::npos);
-        CHECK(why.find(replay::ExpectedMd5()) != std::string::npos);
     }
-    SUBCASE("an md5 that differs in one digit") {
+    SUBCASE("a different md5 without the build string is still refused") {
         replay::BuildIdentity id = Good();
         id.md5[31] = id.md5[31] == '5' ? '6' : '5';
+        id.versionStringCount = 0;
         CHECK(Verdict(id, &why) == replay::BuildVerdict::RefuseWrongBuild);
     }
     SUBCASE("the executable could not be hashed") {
@@ -105,12 +105,10 @@ TEST_CASE("a build the registry was read from is accepted, and every deviation f
         CHECK(Verdict(id, &why) == replay::BuildVerdict::Accept);
         CHECK(why.find("not recognisable as a hook") != std::string::npos);
     }
-    SUBCASE("the md5 still decides, whatever the sites say") {
-        // The control for the two above: if a wrong md5 passed too, the split would have removed the
-        // guard rather than sharpened it.
+    SUBCASE("the build string still decides, whatever the md5 and sites say") {
         replay::BuildIdentity id = Good();
-        id.siteMismatches = 0;
         std::memcpy(id.md5, "7d2eb1fc00000000000000000000dead", replay::kMd5HexChars);
+        id.versionStringCount = 2;
         CHECK(Verdict(id, &why) == replay::BuildVerdict::RefuseWrongBuild);
     }
     SUBCASE("a zeroed identity") {

@@ -281,7 +281,7 @@ bool DecodeBodyStream(const StreamView& sv, bool sampled, const WireClocks* cloc
     StreamStats& ss = sampled ? st.body_sampled : st.body_wire;
     bitio::BitReader& r = bc.reader;
     capture::BodyDecoder dec(sampled);
-    uint8_t scratch[512];
+    static thread_local uint8_t scratch[capture::kRawRecordCap];
     for (uint32_t i = 0; i < sv.recordCount; ++i) {
         capture::DecodedBody d;
         memset(&d, 0, sizeof d);
@@ -338,7 +338,7 @@ bool DecodePlayerStream(const StreamView& sv, bool sampled, const WireClocks* cl
     StreamStats& ss = sampled ? st.player_sampled : st.player_wire;
     bitio::BitReader& r = bc.reader;
     capture::PlayerDecoder dec(sampled);
-    uint8_t scratch[512];
+    static thread_local uint8_t scratch[capture::kRawRecordCap];
     for (uint32_t i = 0; i < sv.recordCount; ++i) {
         capture::DecodedPlayer d;
         memset(&d, 0, sizeof d);
@@ -1891,7 +1891,7 @@ bool ScanSampledHolders(const StreamView& sv, HolderRun& holders) {
     BlockCursor bc(sv);
     if (!bc.usable) return true;
     capture::BodyDecoder dec(true);
-    uint8_t scratch[512];
+    static thread_local uint8_t scratch[capture::kRawRecordCap];
     BuildStats unused;
     for (uint32_t i = 0; i < sv.recordCount; ++i) {
         capture::DecodedBody d;
@@ -1913,7 +1913,7 @@ bool ScanWireStamps(const StreamView& sv, bool body, ChapterSenders& seen, Track
     }
     capture::BodyDecoder bodies(false);
     capture::PlayerDecoder players(false);
-    uint8_t scratch[512];
+    static thread_local uint8_t scratch[capture::kRawRecordCap];
     for (uint32_t i = 0; i < sv.recordCount; ++i) {
         uint64_t hdr0 = 0, stamp = 0;
         bool usable = false;

@@ -13,7 +13,7 @@
         tools\watch_replay.bat/.ps1, echovr_path.ps1
         viewer\EchoReplayViewer.exe, echoreplay_reader.dll, echodemo.exe
         viewer\bake, data, ui, maps, script                 (copied there by the viewer's build)
-        viewer\registry\level_roster.tsv, viewer\recon\name_recovery\   (from EchoConstruct: map names)
+        viewer\registry\ (3 tables), viewer\recon\name_recovery\   (from EchoConstruct: map names, level sections)
 
 .PARAMETER Version
     The release tag, e.g. v1.1.0. The zip is release\EchoReplay-<Version>.zip.
@@ -41,6 +41,8 @@ $need = @(
     (Join-Path $viewerBuild 'EchoReplayViewer.exe'),
     (Join-Path $viewerBuild 'echoreplay_reader.dll'),
     (Join-Path $EchoConstructDir 'registry\level_roster.tsv'),
+    (Join-Path $EchoConstructDir 'registry\level_session_roles.tsv'),
+    (Join-Path $EchoConstructDir 'registry\level_script_streams.tsv'),
     (Join-Path $EchoConstructDir 'recon\name_recovery\symbol_pool.txt'),
     (Join-Path $EchoConstructDir 'recon\name_recovery\level_names.json')
 )
@@ -71,7 +73,10 @@ foreach ($d in 'bake', 'data', 'ui', 'maps', 'script') {
     if (Test-Path -LiteralPath $src) { Copy-Item -Recurse $src (Join-Path $viewer $d) }
 }
 New-Item -ItemType Directory -Force -Path (Join-Path $viewer 'registry'), (Join-Path $viewer 'recon\name_recovery') | Out-Null
-Copy-Item (Join-Path $EchoConstructDir 'registry\level_roster.tsv') (Join-Path $viewer 'registry')
+# the roster names the maps; the session roles and script streams give a level its sections (a lobby's arena and combat rooms)
+foreach ($t in 'level_roster.tsv', 'level_session_roles.tsv', 'level_script_streams.tsv') {
+    Copy-Item (Join-Path $EchoConstructDir "registry\$t") (Join-Path $viewer 'registry')
+}
 Copy-Item (Join-Path $EchoConstructDir 'recon\name_recovery\symbol_pool.txt'), (Join-Path $EchoConstructDir 'recon\name_recovery\level_names.json') (Join-Path $viewer 'recon\name_recovery')
 
 Copy-Item (Join-Path $repo 'LICENSE'), (Join-Path $repo 'THIRD_PARTY_NOTICES.md') $stage

@@ -500,6 +500,11 @@ bool EncodeRawRecord(bitio::BitWriter&, const void* bytes, uint16_t n);
 // plausible-looking call, and a total silent failure. The narrowing belongs here, where the
 // limit is, not at each call site.
 bool DecodeRawRecord(bitio::BitReader&, uint8_t* out, size_t cap, uint16_t& n);
+// The largest raw (verbatim) record the framing can hold. A reader's scratch buffer for verbatim
+// player / body records must be this big: a smaller one refuses a legal record, and because the
+// decoders are stateful the whole rest of the block -- and for the track scan the whole file -- is lost.
+// Lobby recordings carry verbatim wire records far above 512 bytes.
+constexpr size_t kRawRecordCap = 0xFFFFu;
 
 }  // namespace capture
 }  // namespace replay

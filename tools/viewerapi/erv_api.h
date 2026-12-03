@@ -30,6 +30,10 @@ extern "C" {
 // that someone else takes later is a different player. The recorder's own samples (the local engine's
 // per-frame sample, which has no user id) use ERV_SLOT_LOCAL.
 #define ERV_SLOT_LOCAL 0xFFFFFFFEu
+// Team 2: neither blue nor orange -- a match's spectators, or (in a social lobby, where the game puts everyone on
+// its social team) the lobby's members, the recorder included. A file whose players are all ERV_TEAM_OTHER and
+// whose level is a lobby is a social lobby.
+#define ERV_TEAM_OTHER 2u
 
 typedef struct ErvInfo {
     uint64_t level_id, gametype_id;
@@ -42,7 +46,7 @@ typedef struct ErvInfo {
 
 typedef struct ErvPlayer {
     uint32_t slot;           // user slot: what samples, holds and voice refer to
-    uint32_t team;           // 0 blue, 1 orange, 2 spectator, 0xFFFF none
+    uint32_t team;           // 0 blue, 1 orange, 2 spectator / social lobby (ERV_TEAM_OTHER), 0xFFFF none
     char     name[40];
 } ErvPlayer;
 

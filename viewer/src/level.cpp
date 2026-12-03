@@ -31,6 +31,7 @@
 #include <ui/canvas_rows.hpp>
 #include <echo/spec-registry/registry.hpp>
 #include <echo/distribution/install_detect.hpp>
+#include <echo/distribution/stock_index.hpp>
 #include <echo/scripting/stock_lift.hpp>
 #include <echo/scripting/flow_facts.hpp>
 #include <echo/scripting/script_module.hpp>
@@ -452,6 +453,10 @@ bool Levels::TryLoad(const std::string& level) {
     ui::EditorSession& session = loaded->session;
     ui::HeadlessOptions src;
     const std::filesystem::path ec_dir = viewer_paths::EchoConstructData();
+    // EchoConstruct's level tables (the roles table says which sections each level streams in) are looked for
+    // beside its own editor's exe, never here: without this every section is dropped and a level shows its main
+    // scene only (the social lobby without mpl_lobby_b_arena / mpl_lobby_b_combat, arena without its sub-levels).
+    dist::use_registry_dir(ec_dir / "registry");
     src.corpus = corpus_;
     src.symbol_pool = ec_dir / "recon" / "name_recovery" / "symbol_pool.txt";
     src.level_names = ec_dir / "recon" / "name_recovery" / "level_names.json";
@@ -495,10 +500,12 @@ bool Levels::TryLoad(const std::string& level) {
     // The sections the game streams in with this level (combat maps' rooms, arena's sub-levels): EchoConstruct's
     // composite layers, read-only, drawn with the main scene.
     layer_names_.clear();
+    layer_notes_.clear();
     play_ok_ = false;
     r_->set_asset_sources({assets.mesh_sources(), assets.material_sources()});
     if (const auto req = session.layer_request()) {
         ui::LayerLoad load = ui::load_layers(session.corpus(), session.names().roster_levels(), req->level, session.loaded_children());
+        for (const Diagnostic& d : load.notes) layer_notes_.push_back(d.message);
         if (!load.layers.empty()) {
             for (const ui::LevelLayer& l : load.layers) layer_names_.push_back(l.name);
             std::vector<render::LiveScene::LayerScene> scenes = ui::viewport_layers(session.corpus(), load.layers);

@@ -82,7 +82,7 @@ void PlayerRows(DemoReader& r, const WireClocks& clocks, Range range, Census& c)
     printf("chapter,src,tUs,stampUs,slot,gen,hmdX,hmdY,hmdZ,hmdW,lqX,lqY,lqZ,lqW,rqX,rqY,rqZ,rqW,"
            "lOffX,lOffY,lOffZ,rOffX,rOffY,rOffZ,velX,velY,velZ,bendBack,bendFwd,restPoseHeight,"
            "trigL,trigR,bits28,holdLSlot,holdLGen,holdRSlot,holdRGen,anchor\n");
-    static uint8_t scratch[512];
+    static uint8_t scratch[capture::kRawRecordCap];
     for (size_t i = 0; i < r.ChapterCount(); ++i) {
         DecodedChapter dc{};
         if (!r.DecodeChapter(i, dc)) {
@@ -145,7 +145,7 @@ void PlayerRows(DemoReader& r, const WireClocks& clocks, Range range, Census& c)
 void BodyRows(DemoReader& r, const WireClocks& clocks, Range range, Census& c) {
     printf("chapter,src,tUs,stampUs,entity,owner,idTag,idValue,comX,comY,comZ,oriX,oriY,oriZ,oriW,"
            "velX,velY,velZ,angX,angY,angZ,lastHeldX,lastHeldY,lastHeldZ,bits11\n");
-    static uint8_t scratch[512];
+    static uint8_t scratch[capture::kRawRecordCap];
     for (size_t i = 0; i < r.ChapterCount(); ++i) {
         DecodedChapter dc{};
         if (!r.DecodeChapter(i, dc)) {

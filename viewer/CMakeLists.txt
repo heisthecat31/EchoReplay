@@ -42,10 +42,10 @@ set_target_properties(EchoReplayViewer PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThr
 
 # The editor's own link order (build.ninja, EchoConstruct.exe).
 set(ec_libs foundation spec-registry document-model codecs bakes scripting capture persistence importers assembler
-    renderer distribution shell-ui imgui imguizmo imgui_node_editor
+    renderer distribution shell-ui echo_nevr quest visbuild imgui imguizmo imgui_node_editor
     shell-ui importers persistence xatlas/echo_xatlas renderer capture distribution assembler bakes baker_fingerprint
     bakes baker_fingerprint scripting codecs document-model spec-registry platform foundation echo_meshoptimizer echo_directxtex
-    echo_zydis zstd/echo_zstd_decompress miniz/echo_miniz imgui)
+    echo_zydis zstd/echo_zstd_decompress miniz/echo_miniz echo_astcenc yyjson/echo_yyjson imgui)
 foreach(l ${ec_libs})
     target_link_libraries(EchoReplayViewer PRIVATE "${ecb}/${l}.lib")
 endforeach()

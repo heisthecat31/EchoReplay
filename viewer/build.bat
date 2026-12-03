@@ -14,7 +14,7 @@ if "%VCVARS%"=="" ( echo Visual Studio not found: set VCVARS & exit /b 1 )
 call "%VCVARS%" >nul || exit /b 1
 cd /d "%~dp0"
 if /i "%1"=="deps" (
-  cmake --build ..\..\EchoConstruct\build --target shell-ui renderer imgui imguizmo imgui_node_editor baker_fingerprint echo_xatlas echo_meshoptimizer echo_directxtex echo_zydis echo_zstd_decompress echo_miniz || exit /b 1
+  cmake --build ..\..\EchoConstruct\build --target shell-ui renderer echo_nevr quest visbuild imgui imguizmo imgui_node_editor baker_fingerprint echo_xatlas echo_meshoptimizer echo_directxtex echo_zydis echo_zstd_decompress echo_miniz echo_astcenc echo_yyjson || exit /b 1
   cmake --build ..\build --target echoreplay_reader echodemo || exit /b 1
 )
 if not exist build\build.ninja cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo || exit /b 1

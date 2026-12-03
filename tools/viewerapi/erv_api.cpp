@@ -4,7 +4,9 @@
 #include <string.h>
 
 #include <algorithm>
+#include <cmath>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "capture/capture_types.h"
@@ -38,6 +40,8 @@ struct ErvFile {
 namespace {
 
 thread_local std::string g_err;
+constexpr uint32_t kTeamSocial = 3;   // the game's team id for a social lobby's members
+constexpr uint32_t kTagComponent = 1;   // a body id naming a component (the disc is one)
 
 template <class T>
 T Load(const uint8_t* p, uint32_t off) {
@@ -134,6 +138,106 @@ void ReadRoster(const DecodedChapter& dc, std::vector<ErvPlayer>& players, std::
     }
 }
 
+// The engine's local body pool hands a freed entry to the next body that needs one, so in a lobby one pool handle
+// carries several people in turn (it teleports at each hand-over), each a local copy of a body the wire already
+// carries under its user id. Left in, those handles look like long unexplained tracks and one of them is taken for
+// the recorder's own body. On a handle that changed owner, drop the samples that duplicate a wire user body at the
+// same moment; a handle that never changed owner (the recorder's own) is left as it is. `bs` is sorted by t.
+void DropReusedLocalCopies(std::vector<ErvBodySample>& bs) {
+    constexpr float kTeleportM = 4.f, kSameM = 0.6f;
+    constexpr double kSameS = 0.1;
+    auto dist = [](const float* a, const float* b) {
+        const float x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2];
+        return std::sqrt(x * x + y * y + z * z);
+    };
+    auto empty = [](const ErvBodySample& b) { return b.com[0] == 0 && b.com[1] == 0 && b.com[2] == 0; };
+    std::unordered_map<uint64_t, const ErvBodySample*> last;
+    std::unordered_map<uint64_t, bool> reused;
+    std::unordered_map<uint64_t, std::vector<size_t>> wire;   // user slot -> sample indices, in time order
+    for (size_t i = 0; i < bs.size(); ++i) {
+        const ErvBodySample& b = bs[i];
+        if (empty(b)) continue;
+        if (b.id_tag == 0) wire[b.id_value].push_back(i);
+        if (b.id_tag != ERV_TAG_LOCAL) continue;
+        auto& prev = last[b.id_value];
+        if (prev && dist(prev->com, b.com) > kTeleportM) reused[b.id_value] = true;
+        prev = &b;
+    }
+    if (reused.empty() || wire.empty()) return;
+    auto duplicates = [&](const ErvBodySample& b) {
+        for (const auto& [slot, idx] : wire) {
+            auto it = std::lower_bound(idx.begin(), idx.end(), b.t - kSameS, [&](size_t k, double t) { return bs[k].t < t; });
+            for (; it != idx.end() && bs[*it].t <= b.t + kSameS; ++it)
+                if (dist(bs[*it].com, b.com) < kSameM) return true;
+        }
+        return false;
+    };
+    std::vector<uint8_t> drop(bs.size(), 0);
+    for (size_t i = 0; i < bs.size(); ++i) {
+        const ErvBodySample& b = bs[i];
+        if (b.id_tag == ERV_TAG_LOCAL && reused.count(b.id_value) && !empty(b) && duplicates(b)) drop[i] = 1;
+    }
+    size_t w = 0;
+    for (size_t i = 0; i < bs.size(); ++i)
+        if (!drop[i]) bs[w++] = bs[i];
+    bs.resize(w);
+}
+
+// A social lobby has several discs, and the wire names more than one of them with the same component id, so one id
+// is in two or three places at once and a viewer drawing it sees one disc teleporting between them. Where an id is
+// provably in two places at the same moment, its samples are split into continuous tracks (each sample joins the
+// track whose predicted position it is nearest), track k > 0 reported as id_value | k << 16. An id that is never
+// in two places at once (an arena's disc, even when it resets after a goal) is left as it is. `bs` is sorted by t.
+void SplitSharedComponents(std::vector<ErvBodySample>& bs) {
+    constexpr double kSameS = 0.005, kTrackLostS = 1.0;
+    constexpr float kApartM = 3.f, kGateM = 2.5f;
+    auto dist = [](const float* a, const float* b) {
+        const float x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2];
+        return std::sqrt(x * x + y * y + z * z);
+    };
+    std::unordered_map<uint64_t, std::vector<size_t>> byId;
+    for (size_t i = 0; i < bs.size(); ++i) {
+        const ErvBodySample& b = bs[i];
+        if (b.id_tag == kTagComponent && !b.sampled && !(b.com[0] == 0 && b.com[1] == 0 && b.com[2] == 0)) byId[b.id_value].push_back(i);
+    }
+    for (auto& [id, idx] : byId) {
+        size_t conflicts = 0;
+        for (size_t k = 1; k < idx.size(); ++k)
+            if (bs[idx[k]].t - bs[idx[k - 1]].t < kSameS && dist(bs[idx[k]].com, bs[idx[k - 1]].com) > kApartM) ++conflicts;
+        if (conflicts < 10) continue;   // one body (a stray duplicate or two is not a second disc)
+        struct Track { double t; float p[3], v[3]; };
+        std::vector<Track> tracks;
+        for (size_t i : idx) {
+            ErvBodySample& b = bs[i];
+            int best = -1;
+            float bestD = kGateM;
+            for (size_t k = 0; k < tracks.size(); ++k) {
+                const Track& tr = tracks[k];
+                const double dt = b.t - tr.t;
+                if (dt > kTrackLostS) continue;
+                float pred[3];
+                for (int a = 0; a < 3; ++a) pred[a] = tr.p[a] + tr.v[a] * float(dt);
+                const float d = std::min(dist(pred, b.com), dist(tr.p, b.com));
+                if (d < bestD) bestD = d, best = int(k);
+            }
+            if (best < 0) {
+                // reuse a lost track's number before opening a new one, so a disc that resets keeps few ids
+                for (size_t k = 0; k < tracks.size() && best < 0; ++k)
+                    if (b.t - tracks[k].t > kTrackLostS) best = int(k);
+                if (best < 0) {
+                    best = int(tracks.size());
+                    tracks.push_back({});
+                }
+            }
+            Track& tr = tracks[size_t(best)];
+            tr.t = b.t;
+            memcpy(tr.p, b.com, sizeof tr.p);
+            memcpy(tr.v, b.vel, sizeof tr.v);
+            if (best > 0) b.id_value = id | (uint64_t(best) << 16);
+        }
+    }
+}
+
 }  // namespace
 
 extern "C" {
@@ -191,7 +295,7 @@ ErvFile* erv_open(const wchar_t* path) {
     uint16_t tapIndex[2] = {capture::kTapTypeIndexNone, capture::kTapTypeIndexNone};
     static uint8_t keyblob[identity::kTapTableScratchBytes];
     static uint8_t body[capture::kMaxEventBodyBytes];
-    static uint8_t scratch[512];
+    static uint8_t scratch[capture::kRawRecordCap];
     static uint8_t voipBuf[sizeof(capture::VoipRec) + 0x10000];
 
     for (size_t i = 0; i < r.ChapterCount(); ++i) {
@@ -277,8 +381,7 @@ ErvFile* erv_open(const wchar_t* path) {
                 if (!sampled) {
                     if ((b.fill & capture::kFillBodyIdValue) == 0) continue;
                     tag = uint32_t(b.idValue >> 32);
-                    if (tag < playback::kBodyIdTagNetIdMin) value = b.idValue & UINT32_MAX;
-                } else if (!capture::BodyIdentityResolvable(b.fill)) {
+                    if (tag < playback::kBodyIdTagNetIdMin) value = b.idValue & UINT32_MAX;                } else if (!capture::BodyIdentityResolvable(b.fill)) {
                     if (b.idValue != 0) continue;
                     tag = ERV_TAG_LOCAL;   // no net identity: a locally simulated body (the recorder's own)
                     value = d.entity;
@@ -366,8 +469,16 @@ ErvFile* erv_open(const wchar_t* path) {
     // ReadRoster's per-entrant list merged everyone who ever held a number; it is replaced here.
     {
         std::vector<ErvPlayer> byId;
+        // A row last seen far outside this file is a leftover of the session before it (joining a lobby
+        // from a match keeps the match's roster in the first keyframes, on teams 0 / 1): not a player here.
+        const double kStaleS = 60.0;
+        auto stale = [&](const ErvFile::RawRow& rr) {
+            if (!rr.last) return false;
+            const double t = T(rr.last);
+            return t < -kStaleS || t > f->info.duration_s + kStaleS;
+        };
         for (const ErvFile::RawRow& rr : f->rosterRaw) {
-            if (!rr.name[0]) continue;
+            if (!rr.name[0] || stale(rr)) continue;
             const uint32_t id = uint32_t(rr.entrant) | (uint32_t(rr.generation) << 16);
             ErvPlayer* hit = nullptr;
             for (ErvPlayer& p : byId)
@@ -390,19 +501,30 @@ ErvFile* erv_open(const wchar_t* path) {
         }
         if (!byId.empty()) f->players = std::move(byId);
     }
+    // A social lobby: everyone it names is on the game's social team (3) and nobody on blue / orange. The API's
+    // teams are 0 blue, 1 orange, 2 neither (see erv_api.h), so the social team is reported as 2; and the
+    // recorder, whom the roster does not name, is in the lobby with them.
+    bool social = false, matchTeams = false;
+    for (const ErvPlayer& p : f->players) social |= p.team == kTeamSocial, matchTeams |= p.team == 0 || p.team == 1;
+    for (ErvPlayer& p : f->players)
+        if (p.team == kTeamSocial) p.team = ERV_TEAM_OTHER;
+    if (social && !matchTeams) f->players.push_back(ErvPlayer{ERV_SLOT_LOCAL, ERV_TEAM_OTHER, {}});
     for (const ErvFile::RawRow& rr : f->rosterRaw) {
         ErvRosterRow o{};
         o.t = T(rr.keyUs);
         o.first_seen = rr.first ? T(rr.first) : 0;
         o.last_seen = rr.last ? T(rr.last) : 0;
         o.platform_id = rr.platform;
-        o.entrant = rr.entrant, o.generation = rr.generation, o.team = rr.team, o.active = rr.active;
+        o.entrant = rr.entrant, o.generation = rr.generation, o.active = rr.active;
+        o.team = rr.team == kTeamSocial ? ERV_TEAM_OTHER : rr.team;
         memcpy(o.name, rr.name, sizeof o.name);
         f->roster.push_back(o);
     }
     auto byT = [](const auto& a, const auto& b) { return a.t < b.t; };
     std::stable_sort(f->ps.begin(), f->ps.end(), byT);
     std::stable_sort(f->bs.begin(), f->bs.end(), byT);
+    DropReusedLocalCopies(f->bs);
+    SplitSharedComponents(f->bs);
     std::stable_sort(f->states.begin(), f->states.end(), byT);
     std::stable_sort(f->events.begin(), f->events.end(), byT);
     // voices keep their recorded order (payload pointers index voiceBytes); sort a copy of the view

@@ -48,6 +48,8 @@ public:
     const std::string& variant() const { return variant_; }
 
     const std::vector<std::string>& sections() const { return layer_names_; }
+    // Why sections the level streams in were left out (the layer loader's notes), empty when all came in.
+    const std::vector<std::string>& section_notes() const { return layer_notes_; }
 
     // The arena's screens as the game fills them at one moment of the replay: the live scoreboards and clock,
     // the launch tubes' countdown, and the end-of-match board (with its player cards and rematch console),
@@ -88,6 +90,7 @@ private:
     struct Loaded;                     // the open level's session and mesh / material sources, kept while it is shown
     std::unique_ptr<Loaded> live_;
     std::vector<std::string> layer_names_;
+    std::vector<std::string> layer_notes_;
     struct DiscPart { echo::ActorId id; echo::render::Affine local; };   // pose in the disc root's frame
     std::vector<DiscPart> disc_parts_;
     bool play_ok_ = false;

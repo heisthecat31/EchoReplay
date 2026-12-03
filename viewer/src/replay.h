@@ -80,6 +80,7 @@ struct Part {
     double duration = 0;
     std::vector<PlayerTrack> players;
     std::vector<BodyKey> disc;
+    std::vector<std::vector<BodyKey>> discs;   // every disc in play (a lobby has several); discs[0] is `disc`
     std::vector<State> states;
     std::vector<Event> events;
     std::vector<VoiceTrack> voices;
@@ -113,8 +114,10 @@ struct PlayerPose {
 };
 bool SamplePlayer(const PlayerTrack&, double t, PlayerPose& out);
 bool SampleDisc(const Part&, double t, V3& pos, Q4& ori, V3& vel);
+// One of part.discs: false outside the track's own time span (a disc that is not in play then).
+bool SampleDiscTrack(const std::vector<BodyKey>&, double t, V3& pos, Q4& ori, V3& vel);
 const State* StateAt(const Part&, double t);
-// The team `track` is on at t (0 blue, 1 orange, 2 spectator), or -1 when they are not in the match then: from the
+// The team `track` is on at t (0 blue, 1 orange, 2 spectator / social lobby), or -1 when they are not in the match then: from the
 // roster's latest keyframe at or before t. A track the roster never names (the recorder) counts while it has samples.
 int TeamAt(const Part&, const PlayerTrack& track, double t);
 

@@ -259,13 +259,8 @@ BuildVerdict EvaluateBuild(const BuildIdentity& id, char* why, size_t whyCap) {
                                    "guessing which build this is");
         return BuildVerdict::RefuseUnreadable;
     }
-    if (std::strcmp(id.md5, kExpectedMd5) != 0) {
-        std::snprintf(why, whyCap,
-                      "this is not the build every address in the registry was read from: md5 %s, "
-                      "expected %s (%llu bytes)", id.md5, kExpectedMd5,
-                      static_cast<unsigned long long>(id.fileSize));
-        return BuildVerdict::RefuseWrongBuild;
-    }
+    // The md5 is advisory, not a gate: a re-hashed or lightly patched copy of the same build is still that
+    // build. Identity rests on the build string below, and VerifySite still checks every site we patch.
     if (!id.imageScanned) {
         std::snprintf(why, whyCap, "could not scan the loaded image for the build string");
         return BuildVerdict::RefuseUnreadable;
@@ -358,6 +353,12 @@ BuildVerdict Check() {
         return g_state.verdict;
     }
     const BuildIdentity id = Inspect();
+    if (id.md5Read && std::strcmp(id.md5, kExpectedMd5) != 0) {
+        log::Direct(LogLevel::Warn, "buildguard",
+                    "md5 %s differs from the gold master %s (%llu bytes); trying anyway - the build string "
+                    "and per-hook prologue checks decide", id.md5, kExpectedMd5,
+                    static_cast<unsigned long long>(id.fileSize));
+    }
     char why[512];
     g_state.verdict = EvaluateBuild(id, why, sizeof why);
     g_state.identity = id;
