@@ -29,7 +29,7 @@ variable: `ECHOREPLAY_` + the key in upper case with dots as underscores. For ex
 | `capture.enabled` | `true` | Master switch. `false` records nothing. |
 | `capture.auto_record` | `true` (env) | Record every live match you play or spectate. `false` means you start recordings yourself (Record button or `record start`). |
 | `capture.dir` | `""` | Output folder. Empty means `Documents\EchoReplay`. |
-| `capture.rec_indicator` | `true` (env) | Small REC marker in the corner while recording. |
+| `capture.rec_indicator` | `false` (env) | Small REC marker in the corner while recording. |
 | `capture.voip` | `true` | Record and replay voice chat. |
 | `capture.oracle` | `true` | Store extra session/skeleton snapshots used to validate playback. Makes files slightly larger. |
 | `capture.section.asseen` | `true` | Store the per-player "as seen" timing, needed for `mode asseen`. |
@@ -52,7 +52,7 @@ need a smaller file: whatever a stream carries is simply missing from the replay
 | `ui.bar_keys` | `true` | Keyboard shortcuts while the cursor is on the player (see the README). |
 | `ui.bar_keys_global` | `false` | Also accept `K` (play/pause) and `,` `.` (frame step) without cursor mode. |
 | `ui.debug_panel` | `false` | The old detailed "Echo Replay" panel as a separate window. |
-| `control.console` | `"auto"` | `auto`, `on` or `off`: the console window for typed commands. |
+| `control.console` | `"off"` | `auto`, `on` or `off`: the console window for typed commands. |
 
 ## Playback
 

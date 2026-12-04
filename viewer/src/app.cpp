@@ -41,6 +41,8 @@
 #include "voice.h"
 #include "level.h"
 #include "replay.h"
+#include <dbghelp.h>
+#pragma comment(lib, "dbghelp.lib")
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
 
@@ -2483,9 +2485,54 @@ void MountGame() {
     g.levels_ok = g.levels.Init(g.renderer.get(), gamefiles::Corpus());
 }
 
+// A crash writes crash.txt beside the viewer's settings: the faulting address and the call stack, with symbols where
+// the .pdb is next to the exe.
+LONG WINAPI CrashLog(EXCEPTION_POINTERS* ep) {
+    static LONG once = 0;
+    if (InterlockedExchange(&once, 1)) return EXCEPTION_CONTINUE_SEARCH;
+    wchar_t dir[MAX_PATH];
+    if (!GetEnvironmentVariableW(L"LOCALAPPDATA", dir, MAX_PATH)) return EXCEPTION_CONTINUE_SEARCH;
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, (std::wstring(dir) + L"\\EchoReplayViewer\\crash.txt").c_str(), L"w") || !f) return EXCEPTION_CONTINUE_SEARCH;
+    const HANDLE proc = GetCurrentProcess(), thread = GetCurrentThread();
+    SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES);
+    SymInitialize(proc, nullptr, TRUE);
+    CONTEXT ctx = *ep->ContextRecord;
+    fprintf(f, "exception %08lx at %p thread %lu\n", ep->ExceptionRecord->ExceptionCode, ep->ExceptionRecord->ExceptionAddress,
+            GetCurrentThreadId());
+    if (!SymGetModuleBase64(proc, ctx.Rip)) {   // a call through a bad pointer: start from the caller
+        fprintf(f, "rip %llx is in no module\n", ctx.Rip);
+        ctx.Rip = *reinterpret_cast<DWORD64*>(ctx.Rsp);
+        ctx.Rsp += 8;
+    }
+    STACKFRAME64 sf{};
+    sf.AddrPC = {ctx.Rip, 0, AddrModeFlat};
+    sf.AddrStack = {ctx.Rsp, 0, AddrModeFlat};
+    sf.AddrFrame = {ctx.Rbp, 0, AddrModeFlat};
+    for (int i = 0; i < 48 && StackWalk64(IMAGE_FILE_MACHINE_AMD64, proc, thread, &sf, &ctx, nullptr, SymFunctionTableAccess64,
+                                           SymGetModuleBase64, nullptr); ++i) {
+        const DWORD64 pc = sf.AddrPC.Offset;
+        char mod[MAX_PATH] = "?";
+        if (const DWORD64 base = SymGetModuleBase64(proc, pc)) GetModuleFileNameA(HMODULE(base), mod, MAX_PATH);
+        alignas(SYMBOL_INFO) char buf[sizeof(SYMBOL_INFO) + 256]{};
+        auto* sym = reinterpret_cast<SYMBOL_INFO*>(buf);
+        sym->SizeOfStruct = sizeof(SYMBOL_INFO), sym->MaxNameLen = 255;
+        DWORD64 d = 0;
+        IMAGEHLP_LINE64 line{sizeof line};
+        DWORD ld = 0;
+        const bool named = SymFromAddr(proc, pc, &d, sym);
+        const bool lined = SymGetLineFromAddr64(proc, pc, &ld, &line);
+        fprintf(f, "%2d %llx %s %s+%llx %s:%lu\n", i, pc, strrchr(mod, '\\') ? strrchr(mod, '\\') + 1 : mod, named ? sym->Name : "?", d,
+                lined ? line.FileName : "", lined ? line.LineNumber : 0);
+    }
+    fclose(f);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
+    SetUnhandledExceptionFilter(CrashLog);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     WNDCLASSEXW wc{sizeof wc, CS_CLASSDC, WndProc, 0, 0, inst, LoadIconW(nullptr, IDI_APPLICATION), LoadCursorW(nullptr, IDC_ARROW),
@@ -2703,10 +2750,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         }
     }
     if (g_open) g_open->worker.join();   // (closed while a replay was loading)
+    voice::Shutdown();
     g.lib.Stop();
+    g.gpu.WaitIdle();
+    g.levels.Detach();
+    g.renderer.reset();   // (its GPU work done; before ImGui's DX12 backend and the device go)
     g.gpu.Shutdown();
     ImGui_ImplWin32_Shutdown();
     ImGui::DestroyContext();
-    g.renderer.reset();
     return 0;
 }

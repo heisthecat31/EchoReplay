@@ -19,6 +19,7 @@ bool Ready();
 void Update(const Part& part, double t, double speed, bool playing, V3 ear, V3 right);
 extern bool positional;
 void Stop();
+void Shutdown();                   // at exit
 
 // Mixer.
 extern float volume;               // 0..2

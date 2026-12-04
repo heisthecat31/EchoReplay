@@ -534,7 +534,7 @@ REPLAY_CONFIG_BOOL("capture.force_offline", false, nullptr, nullptr, kConfigEnvO
 REPLAY_CONFIG_BOOL("capture.auto_record", true, nullptr, nullptr, kConfigEnvOverride,
                    "Start a recording by itself for every live match. Off means `record start` in "
                    "the console, or the Record button, opens the file by hand")
-REPLAY_CONFIG_BOOL("capture.rec_indicator", true, nullptr, nullptr, kConfigEnvOverride,
+REPLAY_CONFIG_BOOL("capture.rec_indicator", false, nullptr, nullptr, kConfigEnvOverride,
                    "Draw a small REC marker while a recording is running")
 REPLAY_CONFIG_BOOL("capture.enabled", true, nullptr, nullptr, kConfigNone,
                    "Record at all. The master switch above every capture.section and capture.stream key")
@@ -553,7 +553,7 @@ REPLAY_CONFIG_BOOL("bootstrap.offline_bit_lock", true, "2.4", nullptr, kConfigTe
 // false are indistinguishable. Here "no opinion" is a real third answer: G12 names the console as
 // one of the two ways a replay is launched, so it is ON for a person, but a console window
 // appearing over a measured frame capture could disturb the run it is sitting on top of.
-REPLAY_CONFIG_STRING("control.console", "auto", nullptr, nullptr, kConfigNone,
+REPLAY_CONFIG_STRING("control.console", "off", nullptr, nullptr, kConfigNone,
                      "auto | on | off. The console window that serves the owner's \"console "
                      "command to a file\". 'auto' is on for a normal launch and off during a sweep")
 

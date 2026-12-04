@@ -27,6 +27,7 @@ public:
     ~Levels();
     // `corpus`: the folder EchoConstruct's loaders read (gamefiles::Corpus(), Echo's data read in place).
     bool Init(echo::render::PreviewRenderer* renderer, const std::filesystem::path& corpus);
+    void Detach();   // before the renderer goes (at exit)
     const std::string& why() const { return why_; }
     const std::filesystem::path& corpus() const { return corpus_; }
 

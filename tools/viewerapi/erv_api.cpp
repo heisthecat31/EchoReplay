@@ -13,6 +13,7 @@
 #include "capture/keyframe.h"
 #include "capture/manifestbuild.h"
 #include "capture/streamcodec.h"
+#include "events/lobbymsg.h"
 #include "foundation/bitio/bitio.h"
 #include "foundation/demofile/demofile.h"
 #include "foundation/demofile/format.h"
@@ -35,6 +36,8 @@ struct ErvFile {
     struct RawRow { uint64_t keyUs, first, last, platform; uint32_t entrant, generation, team, active; char name[40]; };
     std::vector<RawRow> rosterRaw;
     std::vector<ErvRosterRow> roster;
+    struct Entrant { uint64_t platformCode, accountId; uint32_t entrant, generation, team; std::string name, plat; double t; };
+    std::vector<Entrant> entrants;   // every SNSLobbyEntrantStatev2 on S_EVENT that names someone
 };
 
 namespace {
@@ -238,6 +241,96 @@ void SplitSharedComponents(std::vector<ErvBodySample>& bs) {
     }
 }
 
+// A match's players, one per user id the wire carries, with the teams the game's own events give them.
+//
+// The keyframe roster cannot be trusted for this. Its named rows come from the lobby tracker, whose entrant
+// numbers are another index space from the user slots (chapterbuilder.cpp: a match between them "is a
+// coincidence, not a person"), and which can still hold the social lobby the recorder came from. Its locally
+// scanned rows are the real people but carry the engine's user INDEX and, on builds where the name read
+// refuses, no name. The events are the game's word: a goal names its scorer's (and assister's) team; a stun's
+// victim and puncher are on opposite teams.
+//
+// So: teams from the events, falling back to the roster. A lobby name is kept only where its row's team agrees
+// with that (never a social-team row in a match); a slot nothing names stays unnamed rather than misnamed. The
+// recorder's own slot -- in the events, with no wire samples of its own (its samples are the local ones) --
+// becomes ERV_SLOT_LOCAL, and the events are rewritten to say so.
+// The latest SNSLobbyEntrantStatev2 per user id. These are the game's own messages about each entrant, and their
+// {entrantIndex, generation} is the user id the wire uses: the best word on who someone is. (The keyframe's lobby
+// rows are the recorder's table built from the same messages, but a full table stops taking new entrants, so a
+// match after a busy social lobby can be missing from it entirely.)
+std::unordered_map<uint32_t, const ErvFile::Entrant*> LatestEntrants(const ErvFile& f) {
+    std::unordered_map<uint32_t, const ErvFile::Entrant*> out;
+    for (const ErvFile::Entrant& e : f.entrants) {
+        const uint32_t id = e.entrant | (e.generation << 16);
+        auto [it, fresh] = out.emplace(id, &e);
+        if (!fresh && e.t >= it->second->t) it->second = &e;
+    }
+    return out;
+}
+
+void PlayersFromWire(ErvFile& f) {
+    constexpr uint32_t kNone = 0xFFFFFFFFu;
+    std::unordered_map<uint32_t, uint32_t> team;   // slot -> 0 / 1
+    for (const ErvEvent& e : f.events) {
+        if (e.kind != ERV_EVENT_GOAL || e.team > 1) continue;
+        if (e.a != kNone) team[e.a] = e.team;
+        if (e.b != kNone) team[e.b] = e.team;
+    }
+    for (bool grew = true; grew;) {
+        grew = false;
+        for (const ErvEvent& e : f.events) {
+            if (e.kind != ERV_EVENT_STUN || e.a == kNone || e.b == kNone || e.a == e.b) continue;
+            const auto ta = team.find(e.a), tb = team.find(e.b);
+            if (ta != team.end() && tb == team.end()) team[e.b] = 1 - ta->second, grew = true;
+            else if (tb != team.end() && ta == team.end()) team[e.a] = 1 - tb->second, grew = true;
+        }
+    }
+
+    std::vector<uint32_t> wire;   // user ids with samples of their own
+    for (const ErvPlayerSample& s : f.ps)
+        if (!s.sampled && s.slot != ERV_SLOT_LOCAL) wire.push_back(s.slot);
+    for (const ErvBodySample& b : f.bs)
+        if (b.id_tag == 0) wire.push_back(uint32_t(b.id_value));
+    std::sort(wire.begin(), wire.end());
+    wire.erase(std::unique(wire.begin(), wire.end()), wire.end());
+    if (wire.empty()) return;
+    auto onWire = [&](uint32_t id) { return std::binary_search(wire.begin(), wire.end(), id); };
+
+    // the recorder: the one slot the events name that has no samples on the wire
+    uint32_t recorder = kNone;
+    int unsampled = 0;
+    for (const auto& [slot, t] : team)
+        if (!onWire(slot)) recorder = slot, ++unsampled;
+    if (unsampled != 1) recorder = kNone;
+
+    const auto said = LatestEntrants(f);
+    std::vector<ErvPlayer> out;
+    for (uint32_t id : wire) {
+        ErvPlayer p{id, 0xFFFF, {}};
+        const ErvPlayer* named = nullptr;
+        for (const ErvPlayer& q : f.players)
+            if (q.slot == id) named = &q;
+        const auto msg = said.find(id);
+        const auto t = team.find(id);
+        if (t != team.end()) p.team = t->second;
+        else if (msg != said.end() && msg->second->team <= 1) p.team = msg->second->team;
+        else if (named && named->team <= 2) p.team = named->team;
+        else p.team = ERV_TEAM_OTHER;
+        if (msg != said.end()) Copy(p.name, sizeof p.name, msg->second->name.c_str(), msg->second->name.size());
+        else if (named && named->team != kTeamSocial && (t == team.end() || named->team == t->second))
+            memcpy(p.name, named->name, sizeof p.name);
+        out.push_back(p);
+    }
+    if (recorder != kNone) {
+        out.push_back(ErvPlayer{ERV_SLOT_LOCAL, team[recorder], {}});
+        for (ErvEvent& e : f.events) {
+            if (e.a == recorder) e.a = ERV_SLOT_LOCAL;
+            if (e.b == recorder) e.b = ERV_SLOT_LOCAL;
+        }
+    }
+    f.players = std::move(out);
+}
+
 }  // namespace
 
 extern "C" {
@@ -291,8 +384,8 @@ ErvFile* erv_open(const wchar_t* path) {
 
     namespace sf = replay::stunfeed_facts;
     namespace gf = replay::goalfeed_facts;
-    const char* tapNames[] = {"SR15StunPlayerMsg", "SR15NetReliablePostScoreUpdate"};
-    uint16_t tapIndex[2] = {capture::kTapTypeIndexNone, capture::kTapTypeIndexNone};
+    const char* tapNames[] = {"SR15StunPlayerMsg", "SR15NetReliablePostScoreUpdate", "SNSLobbyEntrantStatev2"};
+    uint16_t tapIndex[3] = {capture::kTapTypeIndexNone, capture::kTapTypeIndexNone, capture::kTapTypeIndexNone};
     static uint8_t keyblob[identity::kTapTableScratchBytes];
     static uint8_t body[capture::kMaxEventBodyBytes];
     static uint8_t scratch[capture::kRawRecordCap];
@@ -418,7 +511,7 @@ ErvFile* erv_open(const wchar_t* path) {
             }
         }
         // events: stuns and goals
-        for (int k = 0; k < 2; ++k) {
+        for (int k = 0; k < 3; ++k) {
             const uint16_t here = identity::TapIndexForName(dc, tapNames[k], strlen(tapNames[k]), keyblob, sizeof keyblob);
             if (here != capture::kTapTypeIndexNone) tapIndex[k] = here;
         }
@@ -430,6 +523,19 @@ ErvFile* erv_open(const wchar_t* path) {
             for (uint32_t n = 0; n < sv->recordCount; ++n) {
                 capture::EventMessage em{};
                 if (!dec.Decode(br, em, body, sizeof body)) break;
+                if (em.typeIndex == tapIndex[2]) {   // a lobby entrant's state: who they are (names come from here)
+                    replay::events::EntrantState es{};
+                    if (replay::events::DecodeEntrantState(em.body, em.bodyBytes, &es) && es.displayName.n) {
+                        ErvFile::Entrant en{};
+                        en.platformCode = es.platformCode, en.accountId = es.accountId;
+                        en.entrant = es.entrantIndex, en.generation = es.generation, en.team = es.team;
+                        en.name.assign(es.displayName.p, es.displayName.n);
+                        en.plat.assign(es.platformStr.p, es.platformStr.n);
+                        en.t = T(em.stampUs);
+                        f->entrants.push_back(std::move(en));
+                    }
+                    continue;
+                }
                 if (em.typeIndex != tapIndex[0] && em.typeIndex != tapIndex[1]) continue;
                 rows.push_back({em.stampUs, em.typeIndex, std::vector<uint8_t>(em.body, em.body + em.bodyBytes)});
             }
@@ -499,6 +605,10 @@ ErvFile* erv_open(const wchar_t* path) {
             for (const ErvPlayer& p : byId) have |= p.slot == m.slot;
             if (!have && m.name[0] && (m.slot >> 16) != 0) byId.push_back(m);
         }
+        // the game's own entrant messages name an id better than the recorder's table does
+        for (const auto& [id, e] : LatestEntrants(*f))
+            for (ErvPlayer& p : byId)
+                if (p.slot == id) Copy(p.name, sizeof p.name, e->name.c_str(), e->name.size());
         if (!byId.empty()) f->players = std::move(byId);
     }
     // A social lobby: everyone it names is on the game's social team (3) and nobody on blue / orange. The API's
@@ -506,6 +616,7 @@ ErvFile* erv_open(const wchar_t* path) {
     // recorder, whom the roster does not name, is in the lobby with them.
     bool social = false, matchTeams = false;
     for (const ErvPlayer& p : f->players) social |= p.team == kTeamSocial, matchTeams |= p.team == 0 || p.team == 1;
+    if (!(social && !matchTeams)) PlayersFromWire(*f);
     for (ErvPlayer& p : f->players)
         if (p.team == kTeamSocial) p.team = ERV_TEAM_OTHER;
     if (social && !matchTeams) f->players.push_back(ErvPlayer{ERV_SLOT_LOCAL, ERV_TEAM_OTHER, {}});

@@ -302,6 +302,17 @@ void Stop() {
     last_t = -1;
 }
 
+// Before the process exits: the speakers' voices must go before the engine, and all of it before static teardown,
+// where XAudio2's own thread may already be gone.
+void Shutdown() {
+    speakers.clear();
+    if (st.master) st.master->DestroyVoice(), st.master = nullptr;
+    if (st.xa) st.xa->StopEngine(), st.xa->Release(), st.xa = nullptr;
+    if (st.ok) MFShutdown();
+    st.ok = false;
+    last_part = nullptr;
+}
+
 void Update(const Part& part, double t, double speed, bool playing, V3 ear, V3 right) {
     if (!st.ok) return;
     st.master->SetVolume(muted ? 0.f : volume);

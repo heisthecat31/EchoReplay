@@ -465,8 +465,11 @@ int TeamAt(const Part& part, const PlayerTrack& track, double t) {
     const uint32_t entrant = track.slot & 0xFFFF, generation = track.slot >> 16;
     bool named = false;
     for (const RosterRow& r : part.roster) named = named || (r.entrant == entrant && r.generation == generation);
-    if (!named || track.slot == ERV_SLOT_LOCAL) {
-        if (track.body.empty() || t < track.first - 0.05 || t > track.last + 0.05) return -1;
+    // A player with samples of their own is in the match while those samples run, on the team the reader gave
+    // them (in a match, from the game's events): the roster's rows are a lobby tracker's and can be another
+    // session's. The roster decides only for players the recording has no samples for.
+    if (!named || track.slot == ERV_SLOT_LOCAL || !track.body.empty() || !track.pose.empty()) {
+        if ((track.body.empty() && track.pose.empty()) || t < track.first - 0.05 || t > track.last + 0.05) return -1;
         return track.team <= 2 ? int(track.team) : -1;
     }
     // the latest keyframe at or before t (the first one before the recording's first)

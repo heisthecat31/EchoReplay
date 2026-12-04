@@ -353,7 +353,7 @@ struct Module {
     bool captureEnabled = true;
     bool autoRecord = true;      // capture.auto_record
     bool forceOffline = false;   // capture.force_offline
-    bool recIndicator = true;    // capture.rec_indicator
+    bool recIndicator = false;   // capture.rec_indicator
     std::atomic<bool> manualStart{false};   // `record start`, consumed by the next tick
     bool sessionGateSaid = false;           // the classification is named once per session
     wchar_t replayDir[kPathMax] = {};
@@ -4013,7 +4013,7 @@ bool Init(ReplayServices* s) {
                        !g.cfg->GetBool("bootstrap.minimal", false);
     g.autoRecord = g.cfg->GetBool("capture.auto_record", true);
     g.forceOffline = g.cfg->GetBool("capture.force_offline", false);
-    g.recIndicator = g.cfg->GetBool("capture.rec_indicator", true);
+    g.recIndicator = g.cfg->GetBool("capture.rec_indicator", false);
     ReadCaptureDeadline();
     if (!g.captureEnabled) {
         if (g.deadlineAtMs.load(std::memory_order_relaxed)) {

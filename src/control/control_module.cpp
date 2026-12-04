@@ -103,7 +103,7 @@ bool InSweep() {
 }
 
 void StartConsole(const IConfig* config) {
-    const console::Mode mode = console::ModeFromString(config->GetString("control.console", "auto"));
+    const console::Mode mode = console::ModeFromString(config->GetString("control.console", "off"));
     if (!console::ShouldStart(mode, InSweep())) {
         dispatch::SetConsoleState(false, InSweep() ? "not started: this is a sweep"
                                                   : "not started: control.console is off");

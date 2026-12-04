@@ -440,6 +440,10 @@ Levels::Levels() = default;
 Levels::~Levels() {
     if (r_) r_->set_asset_sources({});
 }
+void Levels::Detach() {
+    if (r_) r_->set_asset_sources({});
+    r_ = nullptr;
+}
 
 bool Levels::TryLoad(const std::string& level) {
     using namespace echo;
@@ -889,7 +893,8 @@ bool Levels::TryLoad(const std::string& level) {
                         for (uint32_t k = 0; k < bt.instance_count; ++k)
                             if (bt.first_instance + k < mesh.instances.size() && mesh.instances[bt.first_instance + k].pad == pl) has = true;
                         if (!has) continue;
-                        o << "[b" << bi << (bt.canvas_receiver ? "R" : "") << " uvset" << int(bt.uv_set);
+                        o << "[b" << bi << (bt.canvas_receiver ? "R" : "") << " uvset" << int(bt.uv_set) << std::hex << " model " << bt.model_asset
+                          << " root " << bt.root_model << std::dec << " idx " << bt.index_count;
                         if (bi < mats.batch_pass.size()) {
                             const auto& bp = mats.batch_pass[bi];
                             const auto sc2 = echo::bakes::shader_uv_scale(bp.key_set, bp.key_element);
@@ -910,6 +915,10 @@ bool Levels::TryLoad(const std::string& level) {
                                 if (vi < 0 || size_t(vi) >= mesh.vertices.size()) continue;
                                 const auto& v = mesh.vertices[size_t(vi)];
                                 const float q[4] = {v.uv[0], v.uv[1], v.uv1[0], v.uv1[1]};
+                                if (bt.index_count <= 6) {
+                                    snprintf(buf, sizeof buf, " v(%g,%g,%g uv %g,%g)", v.pos[0], v.pos[1], v.pos[2], v.uv[0], v.uv[1]);
+                                    o << buf;
+                                }
                                 for (int j = 0; j < 4; ++j) lo[j] = std::min(lo[j], q[j]), hi[j] = std::max(hi[j], q[j]);
                             }
                             snprintf(buf, sizeof buf, " uv0 [%g,%g]x[%g,%g] uv1 [%g,%g]x[%g,%g]", lo[0], hi[0], lo[1], hi[1], lo[2], hi[2], lo[3], hi[3]);
@@ -1342,11 +1351,22 @@ void Levels::SetBoards(const BoardState& st) {
         }
     }
     // what they wrote, per canvas symbol (every actor hosting that canvas)
+    // Several actors can host one canvas (the arena's clock canvas is also every launch tube's countdown, in its
+    // sub-levels) and the viewer draws it once, so their writes are merged: a write that shows something beats one
+    // that blanks it, or the tubes' "hide the countdown" would blank the match clock.
     std::map<uint64_t, ItemStates> scripted;
+    auto blanks = [](const auto& v) {
+        return (v.alpha && *v.alpha <= 0.f) || (v.shown && !*v.shown) || (v.text && v.text->empty() && !v.alpha && !v.shown);
+    };
     for (const auto& [k, v] : b.vm.Items()) {
         const auto host = b.canvases_of.find(k.actor);
         if (host == b.canvases_of.end()) continue;
-        for (const uint64_t c : host->second) scripted[c][k.item] = v;
+        for (const uint64_t c : host->second) {
+            auto& items = scripted[c];
+            const auto have = items.find(k.item);
+            if (have != items.end() && !blanks(have->second) && blanks(v)) continue;
+            items[k.item] = v;
+        }
     }
     auto scripted_key = [&](uint64_t canvas) {
         std::string out;

@@ -28,7 +28,7 @@ constexpr wchar_t kStopCommand[] = L"record stop";
 
 struct Recorder {
     bool initialised = false;
-    bool indicatorKey = true;   // capture.rec_indicator, latched at Init
+    bool indicatorKey = false;  // capture.rec_indicator, latched at Init
     bool haveProvider = false;
     bool recording = false;
     bool recordable = false;
@@ -107,7 +107,7 @@ void Init(ReplayServices* services) {
     r = Recorder();
     r.initialised = true;
     if (services != nullptr && services->config != nullptr) {
-        r.indicatorKey = services->config->GetBool("capture.rec_indicator", true);
+        r.indicatorKey = services->config->GetBool("capture.rec_indicator", false);
     }
     Sample();
     log::Direct(LogLevel::Info, kModuleName, "recorder surface ready: REC indicator %s, %s",

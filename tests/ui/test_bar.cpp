@@ -581,7 +581,7 @@ struct RecorderInLiveSession {
 
 }  // namespace
 
-TEST_CASE("bar: a live capture draws the REC indicator and nothing else") {
+TEST_CASE("bar: a live capture draws nothing by default -- the REC indicator is opt-in") {
     BarFix fx(760, /*liveCapture=*/true);
     RecorderInLiveSession rec;
     rec.status.SetRecording(true, 83000000);
@@ -591,16 +591,12 @@ TEST_CASE("bar: a live capture draws the REC indicator and nothing else") {
     // The bar itself is hidden in a live session until F9 asks for it -- that is unchanged.
     CHECK_FALSE(bar::VisibleForTest());
     CHECK(std::string(bar::ShowReason()) == "live-capture");
-    // What IS on screen is the indicator, with the recorder's own elapsed time.
-    CHECK(uifake::TextContains("REC 01:23"));
-    // And it claims nothing: no cursor, no window the owner has to dismiss.
+    // `capture.rec_indicator` defaults off, so no corner window is drawn while recording.
+    CHECK(recorder::Recording());
+    CHECK_FALSE(recorder::IndicatorOn());
+    CHECK_FALSE(uifake::TextContains("REC"));
+    CHECK(uifake::BeginCount() == 0);
     CHECK(uifake::LastCursorArg() != 1);
-
-    // A minute later it says so, on the same one line.
-    rec.status.SetRecording(true, 143000000);
-    recorder::Sample();
-    fx.Frame();
-    CHECK(uifake::TextContains("REC 02:23"));
 }
 
 TEST_CASE("bar: nothing at all is drawn when the recorder is not recording") {
