@@ -40,6 +40,8 @@
 #include "gamefiles.h"
 #include "voice.h"
 #include "level.h"
+#include "namebook.h"
+#include "rawpanel.h"
 #include "replay.h"
 #include <dbghelp.h>
 #pragma comment(lib, "dbghelp.lib")
@@ -297,7 +299,7 @@ struct App {
     float abs_x = 0, abs_y = 0;
     float pov_off_yaw = 0, pov_off_pitch = 0;   // POV: where the mouse turned your head, eased back when idle
     double pov_look_at = 0;
-    bool panel_players = true, panel_view = true;
+    bool panel_players = true, panel_view = true, panel_raw = false;
     int follow_view = 0;                // Follow: 0 behind, 1 overhead, 2 side
     std::wstring shot_path;
     std::wstring shot_views;   // --views <file>: lines "name eye_x eye_y eye_z at_x at_y at_z", each captured beside the shot
@@ -634,6 +636,7 @@ void FinishOpen(double seek) {
         return;
     }
     g.replay = std::move(j->replay);
+    namebook::Opened(g.replay);
     g.t = 0, g.part = 0, g.playing = true, g.speed = 1;
     g.bookmarks.clear();
     g.forward_axis = j->forward_axis;
@@ -661,6 +664,7 @@ void SetFolder(const std::wstring& dir) {
     for (auto& r : g.recent) joined += r + L"|";
     IniSet(L"recent", joined);
     g.selected = -1;
+    namebook::SetFolders({g.recent.begin(), g.recent.end()});
     g.lib.Scan(dir);
 }
 
@@ -1480,6 +1484,11 @@ void UpdateArenaBoards(const Part& part, double lt) {
             if (e.b >= 0 && size_t(e.b) < bs.players.size()) bs.players[e.b].stuns += 1;
         }
     }
+    if (part.NoNetwork())   // no events recorded: the game's own counts
+        for (size_t i = 0; i < part.players.size(); ++i)
+            if (const int who = part.players[i].person; who >= 0)
+                if (const ErvPlayerStats* st = StatsAt(part.people[size_t(who)], lt))
+                    bs.players[i].points = std::max(0, st->points), bs.players[i].assists = std::max(0, st->assists), bs.players[i].stuns = std::max(0, st->stuns);
     // Only the people in the match at this moment: one who left is off the board, and one who rejoined (a second
     // track under the same name) is one row, their stats summed, on the team they are on now.
     {
@@ -1755,10 +1764,16 @@ void HoverInfo() {
         if (p.recorder) ImGui::TextDisabled("Recorded this replay");
         if (p.guessed && p.recorder) ImGui::TextColored({1, 0.8f, 0.3f, 1}, "Team worked out from who they played near");
         else if (p.guessed) ImGui::TextColored({1, 0.8f, 0.3f, 1}, "Name matched by order: the recording did not say whose body this is");
-        if (pose.body_only) ImGui::TextDisabled("Position only: no head or hand tracking recorded");
+        else if (p.body_guess) ImGui::TextColored({1, 0.8f, 0.3f, 1}, "Worked out from when they joined, their side and their stats");
+        if (pose.body_only) ImGui::TextDisabled("Hands not recorded: shown in a resting pose");
+        const ErvPlayerStats* st = p.person >= 0 ? StatsAt(part.people[size_t(p.person)], lt) : nullptr;
+        if (st && part.NoNetwork())   // no goal or stun events: the game's own counts
+            goals = std::max(0, st->goals), points = std::max(0, st->points), assists = std::max(0, st->assists), stunsGiven = std::max(0, st->stuns);
         ImGui::Text("Speed  %.1f m/s", Len(pose.vel));
+        if (st && st->ping >= 0) ImGui::Text("Ping  %d ms", st->ping);
         if (part.level_name == "mpl_arena_a" || goals || assists) ImGui::Text("Goals %d  (%d pts)   Assists %d", goals, points, assists);
-        ImGui::Text("Stuns %d   Stunned %d", stunsGiven, stunned);
+        if (part.NoNetwork()) ImGui::Text("Stuns %d", stunsGiven);
+        else ImGui::Text("Stuns %d   Stunned %d", stunsGiven, stunned);
         if (pose.stunned) ImGui::TextColored({1, 0.9f, 0.3f, 1}, "Stunned");
         if (pose.speaking) ImGui::TextColored({0.4f, 1.f, 0.45f, 1}, "Talking");
         double when = 0;
@@ -1922,6 +1937,7 @@ void PlayerScreen(double now, float dt) {
         }
         if (ImGui::IsKeyPressed(ImGuiKey_F2)) g.panel_players = !g.panel_players;
         if (ImGui::IsKeyPressed(ImGuiKey_F3)) g.panel_view = !g.panel_view;
+        if (ImGui::IsKeyPressed(ImGuiKey_F4)) g.panel_raw = !g.panel_raw;
         if (ImGui::IsKeyPressed(ImGuiKey_Tab)) {
             const int n = int(CurPart().players.size());
             if (n) g.focus = (g.focus + (io.KeyShift ? n - 1 : 1)) % n, g.mode = g.mode == CamMode::Pov ? CamMode::Pov : CamMode::Follow;
@@ -2101,6 +2117,7 @@ void PlayerScreen(double now, float dt) {
         fl->AddText(g.font_small, g.font_small->FontSize, at, Rgba(1, 1, 1, 0.8f), hint);
     }
 
+    namebook::Apply(g.replay);
     const Part& part = CurPart();
     // ---- top bar
     ImGui::SetNextWindowPos({12 * s, 12 * s});
@@ -2117,14 +2134,20 @@ void PlayerScreen(double now, float dt) {
     };
     toggle("Players", g.panel_players, "Show / hide the players panel (F2)");
     toggle("View", g.panel_view, "Show / hide the view panel (F3)");
+    toggle("Raw API", g.panel_raw, "Every recorded value: hand positions, ping, packet loss, stats, game state (F4)");
     ImGui::PushFont(g.font_big);
     ImGui::TextUnformatted(PrettyLevel(part.level_name).c_str());
     ImGui::PopFont();
-    ImGui::SameLine();
-    ImGui::TextDisabled("%s%s", g.replay.title.c_str(), g.replay.parts.size() > 1 ? ("   part " + std::to_string(g.part + 1) + "/" + std::to_string(g.replay.parts.size())).c_str() : "");
+    // the file's name, where it leaves the score in the middle of the window free
+    if (ImGui::GetItemRectMax().x + ImGui::CalcTextSize(g.replay.title.c_str()).x + 80 * s < io.DisplaySize.x / 2 - 190 * s) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s%s", g.replay.title.c_str(), g.replay.parts.size() > 1 ? ("   part " + std::to_string(g.part + 1) + "/" + std::to_string(g.replay.parts.size())).c_str() : "");
+    }
     if (part.level_name.empty()) ImGui::TextColored({1, 0.8f, 0.3f, 1}, "Unknown map (level %016llX): players only", (unsigned long long)part.level_id);
     else if (g.levels.current() != part.level_name) ImGui::TextColored({1, 0.8f, 0.3f, 1}, "The map did not load: players only. %s", g.levels.why().c_str());
     ImGui::End();
+
+    if (g.panel_raw) RawPanel(part, LocalT(), g.focus, &g.panel_raw, s, g.font_mono);
 
     // ---- players panel
     if (g.panel_players) {
@@ -2189,6 +2212,13 @@ void PlayerScreen(double now, float dt) {
         if (!any) ImGui::TextDisabled(team == 2 ? "  none in the recording now" : "  nobody");
     }
     if (part.players.empty()) ImGui::TextDisabled("No players in this part.");
+    if (part.NoNetwork() && !part.players.empty()) {
+        ImGui::PushTextWrapPos(285 * s);
+        ImGui::TextColored({1, 0.8f, 0.3f, 1}, "Recorded without network data: the other players' hands are a resting pose.");
+        int done = 0, total = 0;
+        if (namebook::Looking(done, total)) ImGui::TextDisabled("Looking for names in your other replays: %d of %d", done, total);
+        ImGui::PopTextWrapPos();
+    }
     ImGui::TextDisabled("Click: follow   Double-click / P: first person");
     ImGui::End();
     }
@@ -2682,6 +2712,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     // the folder: last used, else Spark's replay folder, else Documents\EchoReplay
     std::wstring folder = IniGet(L"folder");
     if (folder.empty()) folder = sparkFolder.empty() ? docsFolder : sparkFolder;
+    namebook::Init(AppDir() / "names.tsv", {});
     SetFolder(folder);
 
     int argc = 0;
@@ -2691,6 +2722,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         else if (wcscmp(argv[i], L"--seek") == 0 && i + 1 < argc) g.t = _wtof(argv[++i]);
         else if (wcscmp(argv[i], L"--shot") == 0 && i + 1 < argc) g.shot_path = argv[++i];
         else if (wcscmp(argv[i], L"--views") == 0 && i + 1 < argc) g.shot_views = argv[++i];
+        else if (wcscmp(argv[i], L"--raw") == 0) g.panel_raw = true;
         else if (wcscmp(argv[i], L"--closeup") == 0 && i + 1 < argc) g.closeup = _wtoi(argv[++i]);
         else RequestOpen(argv[i]);
     }
@@ -2751,6 +2783,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     }
     if (g_open) g_open->worker.join();   // (closed while a replay was loading)
     voice::Shutdown();
+    namebook::Shutdown();
     g.lib.Stop();
     g.gpu.WaitIdle();
     g.levels.Detach();

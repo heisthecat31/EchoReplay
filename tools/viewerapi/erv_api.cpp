@@ -1,9 +1,11 @@
 #define ERV_BUILD
 #include "erv_api.h"
+#include "bodymatch.h"
 
 #include <string.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <string>
 #include <unordered_map>
@@ -38,6 +40,11 @@ struct ErvFile {
     std::vector<ErvRosterRow> roster;
     struct Entrant { uint64_t platformCode, accountId; uint32_t entrant, generation, team; std::string name, plat; double t; };
     std::vector<Entrant> entrants;   // every SNSLobbyEntrantStatev2 on S_EVENT that names someone
+    std::vector<ErvAccount> accounts;
+    std::vector<ErvPlayerStats> stats;
+    std::vector<ErvPlayerExtra> extra;   // parallel to ps
+    ErvSources sources{};
+    uint32_t localUser = 0xFFFFFFFFu;    // the recorder's own user id, as the local samples carry it
 };
 
 namespace {
@@ -84,10 +91,10 @@ void Copy(char* dst, size_t cap, const char* src, size_t srcCap) {
 // u16 entrantIndex, generation, team, marker, u8 active, hasProfileJson, u16 nameLen, name,
 // u16 platLen, plat }
 void ReadRoster(const DecodedChapter& dc, std::vector<ErvPlayer>& players, std::vector<ErvFile::RawRow>* raw = nullptr,
-                uint64_t keyUs = 0) {
+                uint64_t keyUs = 0, ErvSources* src = nullptr) {
     const StreamView* sv = dc.Find(kStreamKey);
     if (!sv || !sv->records || sv->bytes <= capture::kBlockPrefixBytes) return;
-    static uint8_t blob[256 * 1024];
+    static thread_local uint8_t blob[256 * 1024];
     bitio::BitReader r(sv->records + capture::kBlockPrefixBytes, sv->bytes - capture::kBlockPrefixBytes);
     uint16_t blobLen = 0;
     if (!capture::DecodeRawRecord(r, blob, sizeof blob, blobLen) || !blobLen) return;
@@ -97,6 +104,10 @@ void ReadRoster(const DecodedChapter& dc, std::vector<ErvPlayer>& players, std::
     const uint8_t* d = nullptr;
     uint32_t len = 0;
     while (kr.Next(id, d, len)) {
+        if (id == capture::kKeyBlockTapRegistration && src && len >= 12) {
+            src->taps_live = std::max<uint32_t>(src->taps_live, Load<uint16_t>(d, 0));
+            src->taps_total = std::max<uint32_t>(src->taps_total, Load<uint16_t>(d, 10));
+        }
         if (id != capture::kKeyBlockRoster || len < 2) continue;
         uint16_t count = Load<uint16_t>(d, 0);
         uint32_t at = 2;
@@ -331,6 +342,122 @@ void PlayersFromWire(ErvFile& f) {
     f.players = std::move(out);
 }
 
+// A roster row from the recorder's own scan of the engine's user table carries the account id and the user INDEX;
+// one from the lobby tracker carries a platform code (1..8) there. Index 0 is always the local player.
+constexpr uint64_t kMaxPlatformCode = 0xFF;
+bool IsScanRow(const ErvFile::RawRow& r) { return r.platform > kMaxPlatformCode; }
+
+uint64_t RecorderAccount(const ErvFile& f) {
+    std::unordered_map<uint64_t, int> n;
+    uint64_t best = 0;
+    for (const ErvFile::RawRow& r : f.rosterRaw)
+        if (IsScanRow(r) && r.active && r.entrant == 0 && ++n[r.platform] > n[best]) best = r.platform;
+    return best;
+}
+
+void AddAccount(ErvFile& f, uint64_t platform, uint32_t slot, const std::string& name, uint32_t guess = 0) {
+    for (ErvAccount& a : f.accounts) {
+        if (a.platform_id != platform || (a.slot != slot && a.slot != 0xFFFFFFFFu)) continue;
+        if (a.slot == 0xFFFFFFFFu) a.slot = slot;
+        if (!name.empty()) Copy(a.name, sizeof a.name, name.c_str(), name.size());
+        return;
+    }
+    ErvAccount a{platform, slot, guess, {}};
+    Copy(a.name, sizeof a.name, name.c_str(), name.size());
+    f.accounts.push_back(a);
+}
+
+// Accounts for a file with network messages: the entrant messages carry {user id, account, name} together.
+void AccountsFromEntrants(ErvFile& f) {
+    for (const ErvFile::Entrant& e : f.entrants) {   // in file order, so the last name said wins
+        const uint32_t id = e.entrant | (e.generation << 16);
+        uint32_t slot = 0xFFFFFFFFu;
+        for (const ErvPlayer& p : f.players)
+            if (p.slot == id) slot = id;
+        AddAccount(f, e.accountId, slot, e.name);
+    }
+}
+
+// The players of a file that holds no network messages (ErvSources::taps_live 0): the people are the engine's user
+// table (account, team, when they were there), their user ids come from the manifest, and their bodies are matched
+// to them (bodymatch.h) and rewritten as that user's. Needs every stream sorted. False when the file has no table.
+bool PlayersFromRoster(ErvFile& f, const Manifest& m, double t0Us) {
+    erv_match::Input in;
+    in.bodies = &f.bs, in.poses = &f.ps, in.states = &f.states;
+    std::vector<uint64_t> keyUs;
+    for (const ErvFile::RawRow& r : f.rosterRaw)
+        if (keyUs.empty() || keyUs.back() != r.keyUs) keyUs.push_back(r.keyUs);
+    for (uint64_t k : keyUs) in.keys.push_back((double(k) - t0Us) / 1e6);
+    const uint64_t me = RecorderAccount(f);
+    size_t k = 0;
+    std::unordered_map<uint64_t, size_t> who;
+    std::vector<std::array<int, 2>> teams;
+    for (const ErvFile::RawRow& r : f.rosterRaw) {
+        while (keyUs[k] != r.keyUs) ++k;
+        if (!IsScanRow(r) || !r.active || r.team > 1) continue;
+        const auto [it, fresh] = who.emplace(r.platform, in.people.size());
+        if (fresh) {
+            in.people.push_back({r.platform, r.team, r.platform == me, std::vector<uint8_t>(keyUs.size(), 0),
+                                 std::vector<uint32_t>(keyUs.size(), 0), {}});
+            teams.push_back({0, 0});
+        }
+        in.people[it->second].here[k] = 1;
+        in.people[it->second].index[k] = r.entrant;
+        ++teams[it->second][r.team];
+    }
+    if (in.people.empty()) return false;
+    for (size_t i = 0; i < in.people.size(); ++i) in.people[i].team = teams[i][1] > teams[i][0] ? 1 : 0;
+    std::unordered_map<uint64_t, std::array<int32_t, 4>> counts;
+    for (const ErvPlayerStats& s : f.stats) {
+        const auto it = who.find(s.platform_id);
+        if (it == who.end() || s.stuns < 0) continue;
+        const std::array<int32_t, 4> now{s.stuns, s.steals, s.interceptions, s.saves};   // in MarkKind order
+        const auto [c, fresh] = counts.emplace(s.platform_id, now);
+        for (size_t i = 0; i < now.size() && !fresh; ++i)
+            if (now[i] > c->second[i]) in.people[it->second].marks.push_back({s.t, int(i)});
+        c->second = now;
+    }
+    const std::vector<int> person = erv_match::Match(in);
+
+    std::vector<uint32_t> slot(in.people.size());
+    uint32_t unnamed = 0x100;   // no engine slot is this high: someone the manifest's table had no room for
+    for (size_t i = 0; i < in.people.size(); ++i) {
+        slot[i] = 0xFFFFFFFFu;
+        for (size_t j = 0; j < m.playerCount; ++j)
+            if (m.players[j].xplatformId == in.people[i].account)
+                slot[i] = uint32_t(m.players[j].userSlot) | (uint32_t(m.players[j].generation) << 16);
+        if (slot[i] == 0xFFFFFFFFu) slot[i] = unnamed++;
+        if (in.people[i].recorder) slot[i] = ERV_SLOT_LOCAL;
+    }
+    std::vector<ErvBodySample> bs;
+    std::vector<uint8_t> seen(in.people.size(), 0);
+    for (size_t i = 0; i < f.bs.size(); ++i) {
+        ErvBodySample b = f.bs[i];
+        if (b.id_tag == ERV_TAG_LOCAL) {
+            if (person[i] < 0) continue;
+            b.id_tag = 0, b.id_value = slot[size_t(person[i])];
+            seen[size_t(person[i])] = 1;
+        }
+        bs.push_back(b);
+    }
+    f.bs.swap(bs);
+    f.players.clear();
+    for (size_t i = 0; i < in.people.size(); ++i) {
+        f.players.push_back(ErvPlayer{slot[i], in.people[i].team, {}});
+        AddAccount(f, in.people[i].account, slot[i], {}, in.people[i].recorder ? 0 : 1);
+    }
+    return true;
+}
+
+// Which player each stats record is about.
+void ResolveStats(ErvFile& f) {
+    std::unordered_map<uint64_t, uint32_t> slot;
+    for (const ErvAccount& a : f.accounts)
+        if (a.slot != 0xFFFFFFFFu) slot[a.platform_id] = a.slot;
+    for (ErvPlayerStats& s : f.stats)
+        if (const auto it = slot.find(s.platform_id); s.platform_id && it != slot.end()) s.slot = it->second;
+}
+
 }  // namespace
 
 extern "C" {
@@ -386,10 +513,10 @@ ErvFile* erv_open(const wchar_t* path) {
     namespace gf = replay::goalfeed_facts;
     const char* tapNames[] = {"SR15StunPlayerMsg", "SR15NetReliablePostScoreUpdate", "SNSLobbyEntrantStatev2"};
     uint16_t tapIndex[3] = {capture::kTapTypeIndexNone, capture::kTapTypeIndexNone, capture::kTapTypeIndexNone};
-    static uint8_t keyblob[identity::kTapTableScratchBytes];
-    static uint8_t body[capture::kMaxEventBodyBytes];
-    static uint8_t scratch[capture::kRawRecordCap];
-    static uint8_t voipBuf[sizeof(capture::VoipRec) + 0x10000];
+    static thread_local uint8_t keyblob[identity::kTapTableScratchBytes];
+    static thread_local uint8_t body[capture::kMaxEventBodyBytes];
+    static thread_local uint8_t scratch[capture::kRawRecordCap];
+    static thread_local uint8_t voipBuf[sizeof(capture::VoipRec) + 0x10000];
 
     for (size_t i = 0; i < r.ChapterCount(); ++i) {
         const ChapterKey key = r.ChapterAt(i);
@@ -416,7 +543,7 @@ ErvFile* erv_open(const wchar_t* path) {
             continue;
         }
         if (key.section != kSectionCore) continue;
-        ReadRoster(dc, f->players, &f->rosterRaw, key.tBeginUs);
+        ReadRoster(dc, f->players, &f->rosterRaw, key.tBeginUs, &f->sources);
 
         // players
         for (const bool sampled : {false, true}) {
@@ -453,6 +580,13 @@ ErvFile* erv_open(const wchar_t* path) {
                 s.bits = p.bits28;
                 s.sampled = sampled ? 1 : 0;
                 f->ps.push_back(s);
+                ErvPlayerExtra x{};
+                memcpy(x.ref_vel, p.refVel, sizeof x.ref_vel);
+                x.bend_back = p.bendBack, x.bend_fwd = p.bendFwd, x.rest_height = p.restPoseHeight;
+                x.hold_l_gen = p.holdLGen, x.hold_r_gen = p.holdRGen, x.anchor = p.anchor;
+                f->extra.push_back(x);
+                if (sampled && hasHeader && uint32_t(p.hdr0) != UINT32_MAX) f->localUser = uint32_t(p.hdr0);
+                if (!sampled) ++f->sources.wire_player_samples;
             }
         }
         // bodies
@@ -488,6 +622,7 @@ ErvFile* erv_open(const wchar_t* path) {
                 memcpy(s.ori, b.ori, sizeof s.ori);
                 memcpy(s.vel, b.vel, sizeof s.vel);
                 f->bs.push_back(s);
+                if (!sampled) ++f->sources.wire_body_samples;
             }
         }
         // game state
@@ -507,6 +642,28 @@ ErvFile* erv_open(const wchar_t* path) {
                     s.game_timer = g.gameTimer;
                     s.countdown = g.countdownTimer;
                     f->states.push_back(s);
+                }
+            }
+        }
+        // the live per-player block: ping, packet loss and the scoreboard numbers
+        if (const StreamView* sv = dc.Find(kStreamPlayerStats); sv && sv->records) {
+            const size_t rec = sizeof(PlayerStatsRecordDisk);
+            if (sv->bytes % rec == 0) {
+                for (size_t k = 0; k < sv->bytes / rec; ++k) {
+                    PlayerStatsRecordDisk d;
+                    memcpy(&d, sv->records + k * rec, rec);
+                    ErvPlayerStats o{};
+                    o.t = T(d.captureTimeUs);
+                    o.platform_id = d.xplatformId;
+                    o.slot = 0xFFFFFFFFu;
+                    o.user_index = d.userIndex;
+                    o.possession_time = d.possessionTime;
+                    o.points = d.points, o.goals = d.goals, o.stuns = d.stuns, o.blocks = d.blocks;
+                    o.assists = d.assists, o.saves = d.saves, o.interceptions = d.interceptions;
+                    o.steals = d.steals, o.catches = d.catches, o.passes = d.passes, o.shots_taken = d.shotsTaken;
+                    o.ping = d.ping, o.packet_loss = d.packetLossRatio;
+                    o.emote = d.isEmotePlaying == kPlayerStatEmoteNone ? -1 : d.isEmotePlaying;
+                    f->stats.push_back(o);
                 }
             }
         }
@@ -631,12 +788,27 @@ ErvFile* erv_open(const wchar_t* path) {
         memcpy(o.name, rr.name, sizeof o.name);
         f->roster.push_back(o);
     }
+    const bool noWire = !f->sources.wire_player_samples && !f->sources.wire_body_samples;
+    if (!noWire) AccountsFromEntrants(*f);
+    if (const uint64_t me = RecorderAccount(*f)) AddAccount(*f, me, ERV_SLOT_LOCAL, {});
     auto byT = [](const auto& a, const auto& b) { return a.t < b.t; };
-    std::stable_sort(f->ps.begin(), f->ps.end(), byT);
+    {   // the samples and their extras in step
+        std::vector<uint32_t> order(f->ps.size());
+        for (uint32_t i = 0; i < order.size(); ++i) order[i] = i;
+        std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return f->ps[a].t < f->ps[b].t; });
+        std::vector<ErvPlayerSample> ps(order.size());
+        std::vector<ErvPlayerExtra> extra(order.size());
+        for (size_t i = 0; i < order.size(); ++i) ps[i] = f->ps[order[i]], extra[i] = f->extra[order[i]];
+        f->ps.swap(ps), f->extra.swap(extra);
+    }
+    std::stable_sort(f->stats.begin(), f->stats.end(), byT);
     std::stable_sort(f->bs.begin(), f->bs.end(), byT);
-    DropReusedLocalCopies(f->bs);
-    SplitSharedComponents(f->bs);
     std::stable_sort(f->states.begin(), f->states.end(), byT);
+    if (!noWire || !PlayersFromRoster(*f, m, double(begin))) {
+        DropReusedLocalCopies(f->bs);
+        SplitSharedComponents(f->bs);
+    }
+    ResolveStats(*f);
     std::stable_sort(f->events.begin(), f->events.end(), byT);
     // voices keep their recorded order (payload pointers index voiceBytes); sort a copy of the view
     std::stable_sort(f->voices.begin(), f->voices.end(), byT);
@@ -690,5 +862,15 @@ const ErvRosterRow* erv_roster(const ErvFile* f, uint32_t* count) {
     if (count) *count = f ? uint32_t(f->roster.size()) : 0;
     return f ? f->roster.data() : nullptr;
 }
+const ErvAccount* erv_accounts(const ErvFile* f, uint32_t* count) {
+    if (count) *count = f ? uint32_t(f->accounts.size()) : 0;
+    return f ? f->accounts.data() : nullptr;
+}
+const ErvPlayerStats* erv_player_stats(const ErvFile* f, uint32_t* count) {
+    if (count) *count = f ? uint32_t(f->stats.size()) : 0;
+    return f ? f->stats.data() : nullptr;
+}
+const ErvPlayerExtra* erv_player_extra(const ErvFile* f) { return f ? f->extra.data() : nullptr; }
+const ErvSources* erv_sources(const ErvFile* f) { return f ? &f->sources : nullptr; }
 
 }  // extern "C"

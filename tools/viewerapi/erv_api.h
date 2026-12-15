@@ -24,7 +24,7 @@ extern "C" {
 #define ERV_API __declspec(dllimport)
 #endif
 
-#define ERV_API_VERSION 3
+#define ERV_API_VERSION 4
 #define ERV_TAG_LOCAL 0xFFFFu
 // v2: a player id is the engine's SR15NetUserId, {u16 slot, u16 generation} (slot | generation << 16), so a slot
 // that someone else takes later is a different player. The recorder's own samples (the local engine's
@@ -108,6 +108,47 @@ typedef struct ErvRosterRow {
     char     name[40];
 } ErvRosterRow;
 
+// v4 -- everything below.
+//
+// Who someone is, beyond their user id: the account the engine filed them under (the same number in every
+// recording of that person), and the name the game gave them when the recording holds one. `name` is empty in a
+// file whose recorder could not read names: a caller that has met the account elsewhere can fill it in.
+typedef struct ErvAccount {
+    uint64_t platform_id;    // 0 unknown
+    uint32_t slot;           // the ErvPlayer it belongs to, 0xFFFFFFFF when it is nobody in the players list
+    uint32_t body_guess;     // 1: the recording does not say whose body this is, and it was worked out (see PlayersFromRoster)
+    char     name[40];
+} ErvAccount;
+
+// One player's live match block (the numbers the game's own session API reports), written when one changes.
+// An integer the recording does not carry is -1, a float -1.0.
+typedef struct ErvPlayerStats {
+    double   t;
+    uint64_t platform_id;
+    uint32_t slot;           // the ErvPlayer it belongs to, 0xFFFFFFFF unknown
+    uint32_t user_index;
+    float    possession_time;
+    int32_t  points, goals, stuns, blocks, assists, saves, interceptions, steals, catches, passes, shots_taken;
+    int32_t  ping;           // ms
+    float    packet_loss;    // ratio, 0..1
+    int32_t  emote;          // 1 an emote is playing
+} ErvPlayerStats;
+
+// The rest of each player sample: entry i belongs to erv_player_samples()[i].
+typedef struct ErvPlayerExtra {
+    float    ref_vel[3];
+    float    bend_back, bend_fwd, rest_height;
+    uint32_t hold_l_gen, hold_r_gen, anchor;
+} ErvPlayerExtra;
+
+// What the recorder managed to listen to. The other players' heads, hands and names, the disc, the goals and the
+// stuns all arrive as network messages: taps_live 0 means a file that holds none of them.
+typedef struct ErvSources {
+    uint32_t taps_live, taps_total;    // 0 / 0 when the file does not say
+    uint32_t wire_player_samples;      // the other players' head and hand records
+    uint32_t wire_body_samples;
+} ErvSources;
+
 typedef struct ErvFile ErvFile;
 
 ERV_API int      erv_version(void);
@@ -126,6 +167,10 @@ ERV_API const ErvState*        erv_states(const ErvFile*);
 ERV_API const ErvEvent*        erv_events(const ErvFile*);
 ERV_API const ErvVoice*        erv_voices(const ErvFile*);
 ERV_API const ErvRosterRow*    erv_roster(const ErvFile*, uint32_t* count);
+ERV_API const ErvAccount*      erv_accounts(const ErvFile*, uint32_t* count);
+ERV_API const ErvPlayerStats*  erv_player_stats(const ErvFile*, uint32_t* count);   // sorted by t
+ERV_API const ErvPlayerExtra*  erv_player_extra(const ErvFile*);
+ERV_API const ErvSources*      erv_sources(const ErvFile*);
 
 #ifdef __cplusplus
 }

@@ -68,6 +68,23 @@ double TrackTravel(const std::vector<BodyKey>& k) {
     return d;
 }
 
+// The engine moves the other players' bodies at its own rate (about 45 Hz); a recorder running faster writes each
+// position more than once, and playing those back goes move, freeze, move. True when the track was like that.
+bool DropRepeats(std::vector<BodyKey>& keys) {
+    const size_t had = keys.size();
+    size_t n = 0;
+    for (size_t i = 0; i < had; ++i) {
+        const BodyKey& k = keys[i];
+        if (n && i + 1 < had && k.t - keys[n - 1].t < 0.25) {   // (someone really still keeps a key now and then: no false gap)
+            const V3 a = keys[n - 1].com, b = k.com;
+            if (a.x == b.x && a.y == b.y && a.z == b.z) continue;
+        }
+        keys[n++] = k;
+    }
+    keys.resize(n);
+    return n * 5 < had * 4;
+}
+
 bool LoadPart(const std::filesystem::path& file, Part& part, std::string& error) {
     ErvFile* f = erv_open(file.c_str());
     if (!f) {
@@ -82,6 +99,8 @@ bool LoadPart(const std::filesystem::path& file, Part& part, std::string& error)
     part.duration = info.duration_s;
     part.imported = info.imported != 0;
     part.voice_frames = info.voice_count;
+    part.info = info;
+    if (const ErvSources* src = erv_sources(f)) part.sources = *src;
 
     std::map<uint32_t, size_t> bySlot;
     auto track = [&](uint32_t slot) -> PlayerTrack& {
@@ -100,6 +119,7 @@ bool LoadPart(const std::filesystem::path& file, Part& part, std::string& error)
     }
 
     // poses: a slot's own local samples when it has them (45 Hz), else its network records
+    const ErvPlayerExtra* extras = erv_player_extra(f);
     std::map<uint32_t, bool> hasSampled;
     for (uint32_t i = 0; i < info.player_sample_count; ++i)
         if (erv_player_samples(f)[i].sampled) hasSampled[erv_player_samples(f)[i].slot] = true;
@@ -117,6 +137,8 @@ bool LoadPart(const std::filesystem::path& file, Part& part, std::string& error)
         k.trig_r = s.trig_r;
         k.hold_l = s.hold_l;
         k.hold_r = s.hold_r;
+        k.bits = s.bits, k.sampled = s.sampled;
+        if (extras) k.extra = extras[i];
         track(s.slot).pose.push_back(k);
     }
 
@@ -198,10 +220,42 @@ bool LoadPart(const std::filesystem::path& file, Part& part, std::string& error)
     }
 
     for (PlayerTrack& p : part.players) {
+        p.repeats = DropRepeats(p.body);
         if (!p.pose.empty()) p.first = p.pose.front().t, p.last = p.pose.back().t;
+        else if (!p.body.empty()) p.first = p.body.front().t, p.last = p.body.back().t;
         if (!p.body.empty()) p.first = std::min(p.first, p.body.front().t), p.last = std::max(p.last, p.body.back().t);
         if (p.slot == ERV_SLOT_LOCAL) p.name = RecorderName(), p.recorder = true;
-        if (p.name.empty()) p.name = "Player " + std::to_string(p.slot & 0xFFFF);
+    }
+    {
+        uint32_t n = 0;
+        const ErvAccount* acc = erv_accounts(f, &n);
+        for (uint32_t i = 0; i < n; ++i)
+            if (const auto it = bySlot.find(acc[i].slot); it != bySlot.end() && acc[i].slot != 0xFFFFFFFFu)
+                part.players[it->second].account = acc[i].platform_id, part.players[it->second].body_guess = acc[i].body_guess != 0;
+        for (PlayerTrack& p : part.players) {
+            if (!p.name.empty()) continue;
+            char b[32];
+            if ((p.slot & 0xFFFF) < 0x100) snprintf(b, sizeof b, "Player %u", p.slot & 0xFFFF);
+            else snprintf(b, sizeof b, "Player %04X", unsigned(p.account & 0xFFFF));   // no user id recorded for them
+            p.name = b;
+        }
+        auto person = [&](uint64_t account) -> Person& {
+            for (Person& p : part.people)
+                if (p.account == account) return p;
+            part.people.push_back({});
+            part.people.back().account = account;
+            return part.people.back();
+        };
+        for (uint32_t i = 0; i < n; ++i) {
+            if (!acc[i].platform_id) continue;
+            Person& p = person(acc[i].platform_id);
+            if (acc[i].name[0]) p.name = acc[i].name, p.recorded_name = true;
+            if (acc[i].slot == ERV_SLOT_LOCAL) p.recorder = true;
+        }
+        uint32_t stats = 0;
+        const ErvPlayerStats* st = erv_player_stats(f, &stats);
+        for (uint32_t i = 0; i < stats; ++i)
+            if (st[i].platform_id) person(st[i].platform_id).stats.push_back(st[i]);
     }
     // An id as an event or a voice frame carries it: exact {slot, generation}, else whoever held that slot then.
     auto indexOf = [&](uint32_t id, double t) -> int {
@@ -254,7 +308,7 @@ bool LoadPart(const std::filesystem::path& file, Part& part, std::string& error)
     }
     for (uint32_t i = 0; i < info.state_count; ++i) {
         const ErvState& s = erv_states(f)[i];
-        part.states.push_back({s.t, s.phase, s.round, s.blue_points, s.orange_points, s.game_timer, s.countdown});
+        part.states.push_back({s.t, s.phase, s.round, s.blue_points, s.orange_points, s.game_timer, s.countdown, s.disc_owner});
     }
     for (PlayerTrack& me : part.players) {
         if (!me.recorder || (me.team == 0 || me.team == 1) || me.body.empty()) continue;
@@ -290,6 +344,22 @@ bool LoadPart(const std::filesystem::path& file, Part& part, std::string& error)
         };
         fix(e.a);
         fix(e.b);
+    }
+    for (size_t i = 0; i < part.players.size(); ++i) {
+        PlayerTrack& p = part.players[i];
+        for (size_t j = 0; j < part.people.size() && p.account; ++j) {
+            Person& who = part.people[j];
+            if (who.account != p.account) continue;
+            p.person = int(j);
+            // someone who left and came back has two tracks: the one that is there longer stands for them
+            if (who.track < 0 || part.players[size_t(who.track)].last - part.players[size_t(who.track)].first < p.last - p.first) who.track = int(i);
+        }
+    }
+    for (Person& p : part.people) {
+        if (!p.name.empty()) continue;
+        char b[32];
+        snprintf(b, sizeof b, "Player %04X", unsigned(p.account & 0xFFFF));
+        p.name = p.track >= 0 ? part.players[size_t(p.track)].name : p.recorder ? RecorderName() : std::string(b);
     }
     erv_close(f);
     return true;
@@ -397,16 +467,45 @@ bool SamplePlayer(const PlayerTrack& p, double t, PlayerPose& o) {
     if (b1.t - b0.t > 1.5 && t > b0.t + 0.2 && t < b1.t - 0.2) return false;   // a gap: not in the match then
     const float bt = Mix(b0.t, b1.t, t);
     o.head = Lerp(b0.com, b1.com, std::clamp(bt, 0.f, 1.f));
+    if (p.repeats && !p.recorder) {   // which of the repeats was the real moment is lost: even out the uneven steps
+        V3 sum{0, 0, 0};
+        bool jump = false;
+        for (double off : {-0.02, -0.01, 0.0, 0.01, 0.02}) {
+            const size_t k = Upper(p.body, t + off);
+            const BodyKey &a = p.body[k == 0 ? 0 : k - 1], &b = p.body[k >= p.body.size() ? p.body.size() - 1 : k];
+            const V3 at = Lerp(a.com, b.com, std::clamp(Mix(a.t, b.t, t + off), 0.f, 1.f));
+            jump = jump || Len(at - o.head) > 1.5f;   // a round's reset
+            sum = sum + at;
+        }
+        if (!jump) o.head = sum * 0.2f;
+    }
     o.vel = Lerp(b0.vel, b1.vel, std::clamp(bt, 0.f, 1.f));
     // EchoReplay's import facts (src/import/import_facts.h): the body record's ori is the FULL head basis (H3), while
     // the pose's hmdOri is the yaw-only body basis (H2) -- the upright frame the chassis hangs in.
     o.head_q = Slerp(b0.ori, b1.ori, std::clamp(bt, 0.f, 1.f));
     o.body_q = o.head_q;
     o.body_only = p.pose.empty();
-    if (o.body_only) {   // the body's own orientation, hands at rest
-        o.l_q = o.r_q = o.head_q;
-        o.lhand = o.head + Rotate(o.head_q, V3{-0.22f, -0.42f, 0.12f});
-        o.rhand = o.head + Rotate(o.head_q, V3{0.22f, -0.42f, 0.12f});
+    if (o.body_only) {
+        // Only the head was recorded. The torso stays upright and faces where the head has been facing over the last
+        // half second; the hands hang where players hold theirs (the median of 50,000 recorded poses with the hands
+        // down, in this same frame: +x is the LEFT hand's side).
+        V3 facing{0, 0, 0};
+        for (double back : {0.0, 0.15, 0.3, 0.45}) {
+            const size_t k = Upper(p.body, t - back);
+            const BodyKey &a = p.body[k == 0 ? 0 : k - 1], &b = p.body[k >= p.body.size() ? p.body.size() - 1 : k];
+            if (t - a.t > 1.0) continue;
+            const Q4 q = Slerp(a.ori, b.ori, std::clamp(Mix(a.t, b.t, t - back), 0.f, 1.f));
+            V3 f = Rotate(q, V3{0, 0, 1});
+            if (std::fabs(f.y) > 0.95f) f = Rotate(q, V3{0, f.y > 0 ? -1.f : 1.f, 0});   // looking straight up or down
+            f.y = 0;
+            facing = facing + Norm(f);
+        }
+        facing = Norm(facing);
+        o.body_q = AxisAngle(V3{0, 1, 0}, atan2f(facing.x, facing.z));
+        o.l_q = Mul(o.body_q, Q4{0.465f, 0.273f, 0.197f, 0.819f});
+        o.r_q = Mul(o.body_q, Q4{0.310f, 0.112f, -0.273f, 0.904f});
+        o.lhand = o.head + Rotate(o.body_q, V3{0.17f, -0.75f, 0.10f});
+        o.rhand = o.head + Rotate(o.body_q, V3{-0.17f, -0.75f, 0.10f});
         o.trig_l = o.trig_r = 0;
         const auto v = std::upper_bound(p.voice.begin(), p.voice.end(), t);
         o.speaking = v != p.voice.begin() && t - *(v - 1) < 0.25;
@@ -480,6 +579,11 @@ int TeamAt(const Part& part, const PlayerTrack& track, double t) {
         return r.active && r.team <= 2 ? int(r.team) : -1;
     }
     return -1;
+}
+
+const ErvPlayerStats* StatsAt(const Person& p, double t) {
+    const size_t j = Upper(p.stats, t);
+    return j ? &p.stats[j - 1] : nullptr;
 }
 
 const State* StateAt(const Part& part, double t) {

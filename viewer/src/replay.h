@@ -19,6 +19,8 @@ struct PoseKey {
     V3 l_off, r_off;
     float trig_l, trig_r;
     uint32_t hold_l, hold_r;
+    uint32_t bits, sampled;        // the raw state word; 1 the local engine's own sample, 0 a network record
+    ErvPlayerExtra extra;
 };
 
 struct BodyKey {
@@ -37,6 +39,10 @@ struct PlayerTrack {
     double first = 0, last = 0;    // when the player is in the recording
     std::vector<double> voice;     // times a voice frame arrived
     std::vector<std::pair<double, double>> stunned;   // [from, to]
+    uint64_t account = 0;
+    int person = -1;               // index into Part::people
+    bool repeats = false;          // the body track was recorded faster than the game moved it
+    bool body_guess = false;       // whose body this is was worked out (no network data), see tools/viewerapi/bodymatch.h
     bool guessed = false;
     bool recorder = false;         // the person who recorded (the local engine's own samples)          // body matched to this name by order only (the recording did not say whose it was)
 };
@@ -64,12 +70,24 @@ struct State {
     uint32_t phase, round, blue, orange;
     float clock;
     float countdown = 0;
+    uint32_t disc_owner = 0;
 };
 
 // One roster row of one keyframe: who held an entrant number then, on which team, and whether they were active.
 struct RosterRow {
     double t;
     uint32_t entrant, generation, team, active;
+};
+
+// Everyone the recording knows by account, a drawn player or not (spectators have stats too).
+struct Person {
+    uint64_t account = 0;
+    std::string name;
+    bool recorded_name = false;    // the recording itself named them
+    bool from_book = false;        // named from another recording (namebook.h)
+    bool recorder = false;
+    int track = -1;                // index into Part::players, -1 no body
+    std::vector<ErvPlayerStats> stats;   // by t
 };
 
 struct Part {
@@ -87,6 +105,11 @@ struct Part {
     std::vector<RosterRow> roster;   // by t (keyframes)
     bool imported = false;
     uint32_t voice_frames = 0;
+    std::vector<Person> people;
+    ErvSources sources{};
+    ErvInfo info{};
+    // No network messages: no hands but the recorder's, no names, no disc, no goals or stuns (only their counts).
+    bool NoNetwork() const { return !sources.wire_player_samples && !sources.wire_body_samples; }
 };
 
 struct Replay {
@@ -119,6 +142,8 @@ bool SampleDiscTrack(const std::vector<BodyKey>&, double t, V3& pos, Q4& ori, V3
 const State* StateAt(const Part&, double t);
 // The team `track` is on at t (0 blue, 1 orange, 2 spectator / social lobby), or -1 when they are not in the match then: from the
 // roster's latest keyframe at or before t. A track the roster never names (the recorder) counts while it has samples.
+// Their live counts at t, or null when the recording has none yet.
+const ErvPlayerStats* StatsAt(const Person&, double t);
 int TeamAt(const Part&, const PlayerTrack& track, double t);
 
 // What the recorder is called in the viewer (the file does not name them): "You" unless set (ini `me=`).
