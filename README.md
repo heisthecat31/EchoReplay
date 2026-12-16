@@ -17,7 +17,7 @@ This project is not affiliated with Ready At Dawn or Meta.
 - Motion smoothing for slow motion (optional; off gives exact 1:1 playback).
 - Recorded voice chat, played from the player who spoke.
 - Camera modes: player POV, follow, disc, side and free camera.
-- Opens older replays: Spark `.echoreplay` and EchoTools `.tape` files are converted when opened.
+- Opens older replays: Spark `.echoreplay` and `.butter` and EchoTools `.tape` files are converted when opened.
 - Replay sessions run offline and do not connect to any server. EchoRelay is not needed.
 
 ## Requirements
@@ -62,7 +62,7 @@ Close the game, then run (`-DryRun` shows what would run):
 ```
 tools\watch_replay.bat                 pick from a list of recent recordings
 tools\watch_replay.bat -Latest         open the newest recording
-tools\watch_replay.bat -Path <file>    open a .echodemo, .echoreplay or .tape file
+tools\watch_replay.bat -Path <file>    open a .echodemo, .echoreplay, .tape or .butter file
 ```
 
 The script finds the game on its own: `-GameDir <folder>` if given, then the `REPLAY_ECHOVR_EXE`
@@ -115,7 +115,7 @@ grip or finger data), and the recorder's own team is worked out from who they pl
 It is in `viewer\` in this repo. Build it there with `build.bat` (Visual Studio, CMake and Ninja). `build.bat deps` also
 rebuilds the libraries it links.
 
-## Old replays (.echoreplay, .tape)
+## Old replays (.echoreplay, .tape, .butter)
 
 They are converted to `.echodemo` the first time you open them. The copy is kept in
 `Documents\EchoReplay\imported\` and reused.
@@ -126,6 +126,7 @@ They are converted to `.echodemo` the first time you open them. The copy is kept
 | Disc, score, clock, goals, stuns | Skeleton poses and cosmetics |
 | Stats, names, teams | Boost, brake, thruster and punch sounds |
 | Grabs and held players (inferred) | Any map except `mpl_arena_a` |
+| Ping and packet loss (`.butter` only) | |
 
 These files were recorded at 10 to 30 Hz, so motion is less detailed than a native recording. Very
 long files are refused in game; convert them with `echodemo convert`.
@@ -137,7 +138,7 @@ long files are refused in game; convert them with `echodemo convert`.
 
 ```
 echodemo info    <file>                  duration, players, level
-echodemo convert <in.echoreplay|in.tape> <out.echodemo>
+echodemo convert <in.echoreplay|in.tape|in.butter> <out.echodemo>
 echodemo strip   <in> <out> --voip       remove voice before sharing
 ```
 

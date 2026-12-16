@@ -151,7 +151,7 @@ const char* OpenRefusalText(OpenRefusal reason) {
         case OpenRefusal::TooLong:        return "the path is longer than this build can hold";
         case OpenRefusal::NotAbsolute:    return "the path is not absolute";
         case OpenRefusal::WrongExtension: return "the path does not name a replay (.echodemo, "
-                                                 ".echoreplay or .tape)";
+                                                 ".echoreplay, .tape or .butter)";
         case OpenRefusal::Missing:        return "no such file";
         case OpenRefusal::NotAFile:       return "that path is a directory, not a capture";
         case OpenRefusal::Unreadable:     return "the file is there but could not be opened for "
@@ -207,7 +207,8 @@ bool ReadOpenRequest(OpenRequest* out) {
     }
     if (!EndsWithIgnoringCase(out->path, len, kCaptureExtension) &&
         !EndsWithIgnoringCase(out->path, len, kLegacyReplayExtension) &&
-        !EndsWithIgnoringCase(out->path, len, kLegacyTapeExtension)) {
+        !EndsWithIgnoringCase(out->path, len, kLegacyTapeExtension) &&
+        !EndsWithIgnoringCase(out->path, len, kLegacyButterExtension)) {
         Refuse(out, OpenRefusal::WrongExtension);
         return true;
     }

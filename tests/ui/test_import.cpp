@@ -278,10 +278,11 @@ struct JobFixture {
 
 }  // namespace
 
-TEST_CASE("P6 legacy: only .echoreplay and .tape are legacy sources, in any case") {
+TEST_CASE("P6 legacy: only .echoreplay, .tape and .butter are legacy sources, in any case") {
     CHECK(legacy::IsLegacySource(L"C:\\x\\a.echoreplay"));
     CHECK(legacy::IsLegacySource(L"C:\\x\\a.ECHOREPLAY"));
     CHECK(legacy::IsLegacySource(L"a.tape"));
+    CHECK(legacy::IsLegacySource(L"a.Butter"));
     CHECK(legacy::IsLegacySource(L"a.Tape"));
     CHECK_FALSE(legacy::IsLegacySource(L"a.echodemo"));
     CHECK_FALSE(legacy::IsLegacySource(L"a.tape.echodemo"));

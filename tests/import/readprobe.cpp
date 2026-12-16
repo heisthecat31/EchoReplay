@@ -49,7 +49,7 @@ void Describe(const SourceMatch& m) {
     }
     const double span = m.frames.empty() ? 0.0 : (m.frames.back().tUs - m.frames.front().tUs) / 1e6;
     printf("  kind=%s map=%s sessions=%zu frames=%zu samples=%zu roster=%zu maxPerFrame=%u span=%.1fs nominalHz=%u\n",
-           m.kind == SourceKind::Tape ? "tape" : "echoreplay", m.mapName, m.sessions.size(), m.frames.size(),
+           SourceKindName(m.kind), m.mapName, m.sessions.size(), m.frames.size(),
            m.players.size(), m.roster.size(), maxPlayers, span, m.nominalHz);
     printf("  dt ms: median=%.1f p90=%.1f min=%.1f max=%.1f (at frame %zu)\n", pct(0.5), pct(0.9), minStep / 1000.0,
            maxGap / 1000.0, maxGapAt);
@@ -61,6 +61,17 @@ void Describe(const SourceMatch& m) {
     printf("  events goal=%u stun=%u join=%u left=%u switch=%u roundStart=%u roundEnd=%u matchEnd=%u thrown=%u caught=%u\n",
            eventsByKind[1], eventsByKind[2], eventsByKind[3], eventsByKind[4], eventsByKind[5], eventsByKind[6],
            eventsByKind[7], eventsByKind[8], eventsByKind[9], eventsByKind[10]);
+    uint64_t holds[4] = {}, pings = 0, stunned = 0, goalPoints[2] = {};
+    for (const SrcPlayer& p : m.players) ++holds[int(p.holdL)], ++holds[int(p.holdR)], pings += p.ping > 0, stunned += p.stunned;
+    for (const SrcEvent& e : m.events)
+        if (e.kind == SrcEventKind::GoalScored && (e.c & 0xFF) < 2) goalPoints[e.c & 0xFF] += e.c >> 8;
+    printf("  hands: none=%llu geo=%llu disc=%llu player=%llu; with ping=%llu stunned=%llu\n", holds[0], holds[1], holds[2], holds[3], pings,
+           stunned);
+    if (!m.frames.empty()) {
+        const SrcFrame &a = m.frames.front(), &z = m.frames.back();
+        printf("  score %u-%u to %u-%u, goals seen add %llu-%llu, clock %.1f to %.1f\n", a.bluePoints, a.orangePoints, z.bluePoints,
+               z.orangePoints, goalPoints[0], goalPoints[1], a.gameClock, z.gameClock);
+    }
     printf("  roster:");
     for (const SrcIdentity& id : m.roster) printf(" [%s t%u]", id.name, id.team);
     printf("\n");

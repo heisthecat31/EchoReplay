@@ -225,7 +225,8 @@ Result ReadSource(const wchar_t* path, SourceMatch& out, Progress* progress, uin
     const wchar_t* dot = path ? wcsrchr(path, L'.') : nullptr;
     if (dot && _wcsicmp(dot, L".echoreplay") == 0) return ReadEchoReplay(path, out, progress, maxModelBytes);
     if (dot && _wcsicmp(dot, L".tape") == 0) return ReadTape(path, out, progress, maxModelBytes);
-    return Refuse(ResultCode::BadArguments, "not a .echoreplay or .tape file");
+    if (dot && _wcsicmp(dot, L".butter") == 0) return ReadButter(path, out, progress, maxModelBytes);
+    return Refuse(ResultCode::BadArguments, "not a .echoreplay, .tape or .butter file");
 }
 
 }  // namespace replay::import

@@ -58,6 +58,9 @@ struct StatRow {
     uint16_t slot;
     uint16_t stats[kStatCount];
     float possessionTime;
+    bool hasNet;
+    int16_t ping;
+    float packetLoss;
 };
 
 struct TeamStatRow {

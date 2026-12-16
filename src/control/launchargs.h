@@ -58,6 +58,7 @@ inline constexpr wchar_t kCaptureExtension[] = L".echodemo";
 // spells the same two for the same reason as above.
 inline constexpr wchar_t kLegacyReplayExtension[] = L".echoreplay";
 inline constexpr wchar_t kLegacyTapeExtension[] = L".tape";
+inline constexpr wchar_t kLegacyButterExtension[] = L".butter";
 
 // Why a value that was set could not be opened. Every one of these is a refusal that is counted and
 // named, never a silent no-op and never a guess at what the owner meant.

@@ -33,6 +33,17 @@ const K* Latest(const std::vector<K>& v, double t, double within) {
     return it == v.begin() || t - (it - 1)->t > within ? nullptr : &*(it - 1);
 }
 
+// A recording's own velocity. The old formats' converted copies have none, only the head's step from frame to frame,
+// which jumps with every nod: theirs is how far it got over the 0.2 s around now.
+V3 Velocity(const Part& part, const std::vector<BodyKey>& v, double t, const BodyKey& now) {
+    if (!part.imported) return now.vel;
+    const BodyKey *a = Latest(v, t - 0.1, 0.1), *b = Latest(v, t + 0.1, 0.1);
+    if (!a) a = &now;
+    if (!b) b = &now;
+    if (b->t - a->t < 0.05 || Len(b->com - a->com) > 8) return now.vel;   // (a respawn)
+    return (b->com - a->com) * float(1 / (b->t - a->t));
+}
+
 const char* Phase(uint32_t p) {
     static const char* const k[] = {"not sampled", "no game mode", "unknown", "team room wait", "pre match", "round start", "playing",
                                     "score", "round over", "post match", "pre sudden death", "sudden death", "post sudden death"};
@@ -92,7 +103,7 @@ void Everyone(const Part& part, double t, int& focus, float s, ImFont* mono) {
         const PoseKey* k = p ? Latest(p->pose, t, 1.0) : nullptr;
         cell(st && st->ping >= 0 ? F("%d ms", st->ping) : "");
         cell(st && st->packet_loss >= 0 ? F("%.2f%%", st->packet_loss * 100) : "");
-        cell(b ? F("%5.2f", Len(b->vel)) : "");
+        cell(b ? F("%5.2f", Len(Velocity(part, p->body, t, *b))) : "");
         cell(b ? Vec(b->com) : "");
         cell(b && k ? Vec(b->com + k->l_off) : "");
         cell(b && k ? Vec(b->com + k->r_off) : "");
@@ -170,7 +181,8 @@ void One(const Part& part, double t, int& focus, float s, ImFont* mono) {
         Rows r("body", mono, s);
         r("Head position", b ? Vec(b->com) : "");
         r("Head orientation", b ? Quat(b->ori) : "");
-        r("Velocity", b ? Vec(b->vel) + F("  = %.2f m/s", Len(b->vel)) : "");
+        const V3 vel = b ? Velocity(part, p.body, t, *b) : V3{};
+        r("Velocity", b ? Vec(vel) + F("  = %.2f m/s", Len(vel)) : "");
         r("Sampled at", b ? F("%.3f s", b->t) : "");
         r("Samples", std::to_string(p.body.size()));
     }
@@ -232,7 +244,8 @@ void Match(const Part& part, double t, float s, ImFont* mono) {
         Rows r("disc", mono, s);
         r("Position", Vec(d->com));
         r("Orientation", Quat(d->ori));
-        r("Velocity", Vec(d->vel) + F("  = %.2f m/s", Len(d->vel)));
+        const V3 vel = Velocity(part, part.disc, t, *d);
+        r("Velocity", Vec(vel) + F("  = %.2f m/s", Len(vel)));
         r("Sampled at", F("%.3f s", d->t));
         ImGui::PopID();
     }

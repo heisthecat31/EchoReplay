@@ -16,7 +16,10 @@ Result ReadEchoReplay(const wchar_t* path, SourceMatch& out, Progress* progress,
 // Zstd-framed (or zip, or raw) varint-delimited Envelope stream; format_version must be 2.
 Result ReadTape(const wchar_t* path, SourceMatch& out, Progress* progress, uint64_t maxModelBytes = 0);
 
-// Dispatches on the extension (.echoreplay / .tape, case-insensitive); BadArguments otherwise.
+// Spark's ButterReplays container, version 3. Damaged chunks are skipped and counted as bad lines.
+Result ReadButter(const wchar_t* path, SourceMatch& out, Progress* progress, uint64_t maxModelBytes = 0);
+
+// Dispatches on the extension (.echoreplay / .tape / .butter, case-insensitive); BadArguments otherwise.
 Result ReadSource(const wchar_t* path, SourceMatch& out, Progress* progress, uint64_t maxModelBytes = 0);
 
 }  // namespace replay::import

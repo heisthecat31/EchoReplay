@@ -1,6 +1,6 @@
 // Where the viewer finds the files it reads at run time.
 //
-// A release puts everything beside EchoReplayViewer.exe: echodemo.exe (converts .echoreplay/.tape), and
+// A release puts everything beside EchoReplayViewer.exe: echodemo.exe (converts .echoreplay/.tape/.butter), and
 // EchoConstruct's registry\level_roster.tsv and recon\name_recovery\ (map names). A source build has none
 // of that beside the exe, so it falls back to the EchoReplay and EchoConstruct folders it was built from.
 #pragma once

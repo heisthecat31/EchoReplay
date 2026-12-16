@@ -153,7 +153,7 @@ void WriteSource(Json& j, const ConvertReport& report, const wchar_t* sourcePath
     const SourceStats& s = report.source;
     j.Open("source");
     j.Add("path", Utf8(sourcePath));
-    j.Add("kind", report.kind == SourceKind::Tape ? "tape" : "echoreplay");
+    j.Add("kind", SourceKindName(report.kind));
     j.Add("bytes", s.sourceBytes);
     char hash[17];
     snprintf(hash, sizeof hash, "%016llx", static_cast<unsigned long long>(report.sourceHash));

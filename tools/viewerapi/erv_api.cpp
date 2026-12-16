@@ -790,7 +790,13 @@ ErvFile* erv_open(const wchar_t* path) {
     }
     const bool noWire = !f->sources.wire_player_samples && !f->sources.wire_body_samples;
     if (!noWire) AccountsFromEntrants(*f);
-    if (const uint64_t me = RecorderAccount(*f)) AddAccount(*f, me, ERV_SLOT_LOCAL, {});
+    if (f->info.imported) {   // converted: the manifest says outright whose account each player is, and no one is the recorder
+        for (size_t i = 0; i < m.playerCount; ++i)
+            if (m.players[i].xplatformId)
+                AddAccount(*f, m.players[i].xplatformId, uint32_t(m.players[i].userSlot) | (uint32_t(m.players[i].generation) << 16), {});
+    } else if (const uint64_t me = RecorderAccount(*f)) {
+        AddAccount(*f, me, ERV_SLOT_LOCAL, {});
+    }
     auto byT = [](const auto& a, const auto& b) { return a.t < b.t; };
     {   // the samples and their extras in step
         std::vector<uint32_t> order(f->ps.size());

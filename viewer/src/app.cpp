@@ -120,7 +120,7 @@ bool PickFolder(HWND owner, std::wstring& out) {
 bool PickFile(HWND owner, std::wstring& out) {
     ComPtr<IFileOpenDialog> d;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&d)))) return false;
-    const COMDLG_FILTERSPEC f[] = {{L"Replays", L"*.echodemo;*.json;*.echoreplay;*.tape"}, {L"All files", L"*.*"}};
+    const COMDLG_FILTERSPEC f[] = {{L"Replays", L"*.echodemo;*.json;*.echoreplay;*.tape;*.butter"}, {L"All files", L"*.*"}};
     d->SetFileTypes(2, f);
     d->SetTitle(L"Open a replay");
     if (FAILED(d->Show(owner))) return false;
@@ -159,7 +159,7 @@ public:
             Kind k;
             if (ext == L".echodemo") k = Kind::Demo;
             else if (ext == L".json") k = Kind::Clip;
-            else if (ext == L".echoreplay" || ext == L".tape") k = Kind::Legacy;
+            else if (ext == L".echoreplay" || ext == L".tape" || ext == L".butter") k = Kind::Legacy;
             else return;
             if (k == Kind::Demo && p.parent_path().filename() == L"clips") return;   // clip parts: listed via their .json
             auto e = std::make_unique<Entry>();
@@ -540,17 +540,36 @@ void DrawBackground(ImDrawList* dl, ImVec2 size, double now) {
 }
 
 // ---- opening a replay -----------------------------------------------------------------------------------------------
-fs::path ConvertLegacy(const fs::path& in) {
-    const fs::path out = AppDir() / "imported" / (in.stem().wstring() + L".echodemo");
+// Empty when it could not be converted; `why` is then echodemo's own sentence.
+fs::path ConvertLegacy(const fs::path& in, std::string& why) {
+    // (Spark can save one match as both .echoreplay and .butter: the .butter's copy keeps its own name)
+    const bool butter = _wcsicmp(in.extension().c_str(), L".butter") == 0;
+    const fs::path out = AppDir() / "imported" / (in.stem().wstring() + (butter ? L".butter.echodemo" : L".echodemo"));
     std::error_code ec;
     fs::create_directories(out.parent_path(), ec);
     if (fs::exists(out, ec)) return out;
     const std::wstring exe = viewer_paths::EchodemoExe().wstring();
     std::wstring cmd = L"\"" + exe + L"\" convert \"" + in.wstring() + L"\" \"" + out.wstring() + L"\"";
+    SECURITY_ATTRIBUTES inherit{sizeof inherit, nullptr, TRUE};
+    HANDLE from = nullptr, to = nullptr;
+    if (!CreatePipe(&from, &to, &inherit, 0)) return {};
+    SetHandleInformation(from, HANDLE_FLAG_INHERIT, 0);
     STARTUPINFOW si{sizeof si};
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdError = to;
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) return {};
-    WaitForSingleObject(pi.hProcess, 120000);
+    const BOOL started = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    CloseHandle(to);
+    if (!started) {
+        CloseHandle(from);
+        why = "EchoReplay's echodemo.exe is missing";
+        return {};
+    }
+    char text[512];
+    for (DWORD got = 0; ReadFile(from, text, sizeof text, &got, nullptr) && got;) why.append(text, got);   // until it exits
+    CloseHandle(from);
+    while (!why.empty() && (why.back() == '\n' || why.back() == '\r')) why.pop_back();
+    WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD code = 1;
     GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hProcess);
@@ -601,10 +620,11 @@ void OpenWork(OpenJob& j) {
     fs::path path = j.file;
     std::wstring ext = path.extension().wstring();
     for (auto& c : ext) c = wchar_t(towlower(c));
-    if (ext == L".echoreplay" || ext == L".tape") {
+    if (ext == L".echoreplay" || ext == L".tape" || ext == L".butter") {
         j.stage = "Converting the old format";
-        path = ConvertLegacy(j.file);
-        if (path.empty()) j.error = "Could not convert " + U8(j.file.filename().wstring()) + " (needs EchoReplay's echodemo.exe)";
+        std::string why;
+        path = ConvertLegacy(j.file, why);
+        if (path.empty()) j.error = "Could not convert " + U8(j.file.filename().wstring()) + ": " + why;
     }
     if (j.error.empty() && !j.replay.Load(path)) j.error = "Could not open " + U8(j.file.filename().wstring()) + ": " + j.replay.error;
     if (j.error.empty()) {

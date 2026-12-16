@@ -121,7 +121,7 @@ int RunConvertCommand(int argc, wchar_t** argv) {
         }
     }
     if (!in || !out) {
-        fprintf(stderr, "usage: echodemo convert <in.echoreplay|in.tape> <out.echodemo> [--session N] [--rate 45] "
+        fprintf(stderr, "usage: echodemo convert <in.echoreplay|in.tape|in.butter> <out.echodemo> [--session N] [--rate 45] "
                         "[--report <json>] [--max-model-mb N]\n");
         return ExitCodeFor(Refuse(ResultCode::BadArguments, "usage"));
     }
@@ -138,7 +138,7 @@ int RunConvertCommand(int argc, wchar_t** argv) {
     printf("converted in %.2f s: %.1f s of match, %u ticks at %u Hz\n", seconds, double(report.durationUs) / 1e6,
            report.ticks, options.rateHz);
     printf("source: %s, %u lines (%u bad, %u duplicate, %u err_code), %u of %u session(s) kept as #%u\n",
-           report.kind == SourceKind::Tape ? "tape" : "echoreplay", report.source.lines, report.source.badLines,
+           SourceKindName(report.kind), report.source.lines, report.source.badLines,
            report.source.duplicateFrames, report.source.errCodeFrames, report.framesKept, report.sessionsFound,
            report.sessionChosen);
     printf("repairs: %u restamped%s, lead-in %u, tail %u, hand offsets clamped %u, com rejected %u\n",

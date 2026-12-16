@@ -137,7 +137,8 @@ void MarkUsed(const std::wstring& path) {
 
 bool IsLegacySource(const wchar_t* path) {
     return path != nullptr &&
-           (EndsWithIgnoringCase(path, L".echoreplay") || EndsWithIgnoringCase(path, L".tape"));
+           (EndsWithIgnoringCase(path, L".echoreplay") || EndsWithIgnoringCase(path, L".tape") ||
+            EndsWithIgnoringCase(path, L".butter"));
 }
 
 uint64_t Xxh64(const void* data, size_t len, uint64_t seed) {

@@ -1322,7 +1322,7 @@ int Usage() {
     printf("  info   <file>\n");
     printf("  dump   <file> [--chapter N] [--section N] [--stream N] [--hex]\n");
     printf("  verify <file> [--quiet] [--allow-gaps]\n");
-    printf("  convert <in.echoreplay|in.tape> <out.echodemo> [--session N] [--rate 45] [--report <json>]\n");
+    printf("  convert <in.echoreplay|in.tape|in.butter> <out.echodemo> [--session N] [--rate 45] [--report <json>]\n");
     printf("                 legacy holes become known import gaps; the report is <out>.import.json\n");
     printf("  strip  <in> <out> --voip [--asseen] [--oracle]\n");
     printf("  clip   <in> <out> --last <seconds> | --from <s> [--to <s>]\n");

@@ -1,4 +1,4 @@
-# W4-B / FORMATS-P0. The legacy-format converter (.echoreplay, .tape -> .echodemo), DESIGN-FORMATS §7.
+# W4-B / FORMATS-P0. The legacy-format converter (.echoreplay, .tape, .butter -> .echodemo), DESIGN-FORMATS §7.
 #
 # Pure file-to-file: no engine or game-process dependency. echodemo (`convert`) and the plugin's
 # convert-on-open both link it.
@@ -8,6 +8,7 @@ add_library(replay_import STATIC
     hypotheses.cpp
     infer.cpp
     normalise.cpp
+    read_butter.cpp
     read_echoreplay.cpp
     read_tape.cpp
     readcommon.cpp

@@ -510,14 +510,19 @@ private:
 
     void Stats() {
         std::vector<const SrcPlayer*> last(m_.roster.size(), nullptr);
+        std::vector<int64_t> rowUs(m_.roster.size(), 0);
         for (const SrcFrame& frame : m_.frames) {
             for (uint32_t i = frame.firstPlayer; i < frame.firstPlayer + frame.playerCount; ++i) {
                 const SrcPlayer& p = m_.players[i];
                 const SrcPlayer*& previous = last[p.rosterIndex];
-                if (previous == nullptr || memcmp(previous->stats, p.stats, sizeof p.stats) != 0) {
+                // Ping moves all the time, so on its own it is worth a row a second.
+                const bool netDue = previous && p.hasNet && frame.tUs - rowUs[p.rosterIndex] >= 1000000;
+                if (previous == nullptr || netDue || memcmp(previous->stats, p.stats, sizeof p.stats) != 0) {
                     StatRow row{frame.tUs, p.rosterIndex, {}, p.possessionTime};
                     memcpy(row.stats, p.stats, sizeof row.stats);
+                    row.hasNet = p.hasNet, row.ping = p.ping, row.packetLoss = p.packetLoss;
                     out_.stats.push_back(row);
+                    rowUs[p.rosterIndex] = frame.tUs;
                 }
                 previous = &p;
             }

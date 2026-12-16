@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Opens an Echo VR replay (.echodemo, or a legacy .echoreplay / .tape) in the game.
+  Opens an Echo VR replay (.echodemo, or a legacy .echoreplay / .tape / .butter) in the game.
 
 .DESCRIPTION
   With no arguments it lists the captures in Documents\EchoReplay and the legacy replays in Spark's
@@ -51,7 +51,7 @@ $gameExe = Find-EchoVrExe $GameDir
 if (-not $CaptureDir) { $CaptureDir = Join-Path $env:USERPROFILE 'Documents\EchoReplay' }
 
 $CaptureExtension = '.echodemo'
-$LegacyExtensions = @('.echoreplay', '.tape')
+$LegacyExtensions = @('.echoreplay', '.tape', '.butter')
 
 function Test-Legacy([string]$file) { return $LegacyExtensions -contains [IO.Path]::GetExtension($file).ToLowerInvariant() }
 

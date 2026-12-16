@@ -40,7 +40,7 @@ typedef struct ErvInfo {
     uint64_t t0_us;          // wall clock (unix us) the recording started
     double   duration_s;
     uint32_t player_count, player_sample_count, body_sample_count, state_count, event_count, voice_count;
-    uint32_t imported;       // converted from .echoreplay / .tape (lower rate, no voice, no cosmetics)
+    uint32_t imported;       // converted from .echoreplay / .tape / .butter (lower rate, no voice, no cosmetics)
     uint32_t recovered;      // the file was never closed cleanly and was read by the recovery scan
 } ErvInfo;
 

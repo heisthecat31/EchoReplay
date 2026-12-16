@@ -1812,7 +1812,7 @@ void DrawBrowserView() {
         static const char kAllHidden[] =
             "every capture here records no players; turn `playable only` off to see them:";
         const bool hiddenAll = snap->filtered && snap->hiddenCount > 0;
-        static const char kNoReplays[] = "No .echodemo, .echoreplay or .tape files in:";
+        static const char kNoReplays[] = "No .echodemo, .echoreplay, .tape or .butter files in:";
         text(hiddenAll ? kAllHidden : kNoReplays,
              static_cast<uint32_t>(hiddenAll ? sizeof kAllHidden - 1 : sizeof kNoReplays - 1));
         text(g.replayDirNarrow, static_cast<uint32_t>(strlen(g.replayDirNarrow)));

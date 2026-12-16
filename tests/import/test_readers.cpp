@@ -496,7 +496,7 @@ TEST_CASE("echoreplay: containers that are not recordings refuse with a reason")
         TempFile file("crc.echoreplay", zip);
         CHECK(ReadEchoReplay(file.c_str(), m, nullptr).code == ResultCode::Container);
     }
-    CHECK(ReadSource(L"x.butter", m, nullptr).code == ResultCode::BadArguments);
+    CHECK(ReadSource(L"x.txt", m, nullptr).code == ResultCode::BadArguments);
 }
 
 TEST_CASE("echoreplay: a sessionid change starts a new session; a returning id reuses its index") {
@@ -611,6 +611,162 @@ TEST_CASE("tape: streams that are not tapes refuse") {
         TempFile file("huge.tape", huge);
         CHECK(ReadTape(file.c_str(), m, nullptr).code == ResultCode::Corrupt);
     }
+}
+
+// ---- .butter fixtures ----
+
+void PutF32(std::string& s, float v) { s.append(reinterpret_cast<const char*>(&v), 4); }
+void Put64(std::string& s, uint64_t v) { Put32(s, uint32_t(v)), Put32(s, uint32_t(v >> 32)); }
+constexpr uint32_t kHalf1 = 0x3C00, kHalf2 = 0x4000, kHalfMinus1 = 0xBC00;
+
+// One player ("ann", account 77) and a second one whose index is past the header's table.
+std::string ButterKeyframe() {
+    std::string s;
+    Put16(s, 0xFEFC), Put64(s, 1700000000000ull), PutF32(s, 300.0f);
+    s += char(1 | 4 | 32);
+    s += char(4), s += char(2), s += char(3), s += char(0);                     // playing, 2-3
+    s += char(1 | 4 | 4 << 3), s += char(1), s += char(0), Put16(s, kHalf2), Put16(s, kHalf1);   // the goal it opened on
+    Put16(s, kHalf1), Put16(s, kHalf2), Put16(s, 0), Put32(s, 3 | 0x200u << 2 | 0x200u << 12 | 0x200u << 22);
+    Put16(s, kHalf1), Put16(s, 0), Put16(s, 0);                                 // disc
+    s += char(0);                                                               // no team stats
+    s += char(1);                                                               // blue: ann
+    s += char(1), s += char(5), s += char(4 | 32 | 64);
+    for (int i = 0; i < 10; ++i) s += char(i + 1);
+    Put16(s, kHalf1), Put16(s, 11);
+    Put16(s, 40), Put16(s, 0), s += char(253), s += char(254);
+    s += char(1), Put16(s, kHalf2), Put16(s, 0), Put16(s, 0);                   // head
+    s += char(1);                                                               // orange: the late joiner
+    s += char(3), s += char(6), s += char(0), s += char(0);
+    s += char(0);                                                               // no spectators
+    s += char(3), s += char(1), s.append(5, '\0'), s += char(5), s += char(241), s += char(9), s += char(7);   // one moved bone
+    return s;
+}
+std::string ButterDelta() {
+    std::string s;
+    Put16(s, 0xFEFE), Put16(s, 33), PutF32(s, -0.5f);
+    s += char(4);
+    s += char(0 | 2 << 3), s += char(1), s += char(0), Put16(s, kHalf1), Put16(s, kHalf1);
+    s += char(0);
+    s += char(1), s += char(1), s += char(5), s += char(32 | 64);
+    for (int i = 0; i < 10; ++i) s += char(i == 0 ? -1 : 0);
+    Put16(s, 0), Put16(s, 1);
+    Put16(s, uint16_t(-10)), Put16(s, 0), s += char(255), s += char(6);
+    s += char(1), Put16(s, kHalfMinus1), Put16(s, 0), Put16(s, 0);
+    s += char(0), s += char(0), s += char(0);
+    return s;
+}
+std::string Butter(const std::vector<std::string>& chunks, uint8_t compression) {
+    std::string s;
+    s += char(3), Put16(s, 300), s += char(compression), s.append("me", 3), s.append(16, char(0xAB)), Put32(s, 0);
+    s += char(1), s.append("ann", 4), Put64(s, 77), s += char(9), s += char(50);
+    s += char(3), s += char(0x21), s += char(2 << 1 | 1);
+    Put32(s, uint32_t(chunks.size()));
+    for (const std::string& c : chunks) Put32(s, uint32_t(c.size()));
+    for (const std::string& c : chunks) s += c;
+    return s;
+}
+
+TEST_CASE("butter: keyframes and differences add up, late joiners are kept") {
+    const std::string frames = ButterKeyframe() + ButterDelta();
+    for (int zstd = 0; zstd < 2; ++zstd) {
+        TempFile file("a.butter", Butter({zstd ? Zstd(frames) : frames}, zstd ? 2 : 0));
+        SourceMatch m;
+        REQUIRE(ReadSource(file.c_str(), m, nullptr).ok);
+        CHECK(m.kind == SourceKind::Butter);
+        CHECK(std::string(m.mapName) == "mpl_arena_a");
+        CHECK(m.privateMatch);
+        CHECK(std::string(m.sessions[0].id) == "ABABABAB-ABAB-ABAB-ABAB-ABABABABABAB");
+        REQUIRE(m.frames.size() == 2);
+        REQUIRE(m.players.size() == 3);
+        REQUIRE(m.roster.size() == 2);
+        CHECK(m.epochUtcUs == 1700000000000000ll);
+        CHECK(m.frames[1].tUs == 33000);
+        CHECK(m.frames[1].gameClock == 299.5f);
+        CHECK(m.frames[1].status == GameStatus::Playing);
+        CHECK(m.frames[1].orangePoints == 3);
+        CHECK(m.frames[1].blueRounds == 1);
+        CHECK(m.frames[1].orangeRounds == 2);
+        CHECK(m.frames[1].disc.pose.pos[1] == 2.0f);
+        CHECK(fabsf(m.frames[0].disc.pose.q[3] - 1.0f) < 0.01f);
+        const SrcPlayer& first = m.players[0];
+        const SrcPlayer& next = m.players[2];
+        CHECK(first.userId == 77);
+        CHECK(first.stunned);
+        CHECK(first.holdL == Hold::Disc);
+        CHECK(first.holdR == Hold::Geo);
+        CHECK(first.stats[kStatAssists] == 1);
+        CHECK(first.stats[kStatShots] == 10);
+        CHECK(first.stats[kStatStuns] == 11);
+        CHECK(next.stats[kStatAssists] == 0);
+        CHECK(next.stats[kStatStuns] == 12);
+        CHECK(next.ping == 30);
+        CHECK(next.head.pos[0] == 1.0f);
+        CHECK(next.holdL == Hold::None);
+        CHECK(next.holdR == Hold::Player);
+        CHECK(next.holdRSlot == 6);
+        CHECK(m.players[1].team == kTeamOrange);
+        CHECK(std::string(m.roster[1].name) == "Unknown player 3");
+        REQUIRE(m.events.size() == 1);   // the goal the recording opened on is not one of its own
+        CHECK(m.events[0].a == 77);
+        CHECK(m.events[0].c == (kTeamBlue | 2u << 8));
+        CHECK(std::string(m.events[0].text) == "INSIDE SHOT");
+    }
+}
+
+TEST_CASE("butter: updates slower than the frames still make an even pace") {
+    // 60 frames a second; ann moves 3 m/s but only three frames of four bring it: a stop, then steps a third too long.
+    std::string frames = ButterKeyframe();
+    for (int i = 1; i <= 240; ++i) {
+        Put16(frames, 0xFEFE), Put16(frames, i % 3 ? 17 : 16), PutF32(frames, 0), frames += char(0), frames += char(0);
+        frames += char(1), frames += char(1), frames += char(5);
+        frames += char(i == 1 ? 128 : 0);
+        if (i == 1) Put16(frames, 0x4200), Put16(frames, 0), Put16(frames, 0);   // 3.0
+        frames += char(i % 4 ? 1 : 0);
+        if (i % 4) Put16(frames, 0x2C44), Put16(frames, 0), Put16(frames, 0);    // 0.0667
+        frames += char(0), frames += char(0), frames += char(0);
+    }
+    TempFile file("even.butter", Butter({frames}, 0));
+    SourceMatch m;
+    REQUIRE(ReadButter(file.c_str(), m, nullptr).ok);
+    REQUIRE(m.frames.size() == 241);
+    for (size_t i = 20; i < 220; ++i) {
+        const SrcPlayer &a = m.players[m.frames[i].firstPlayer], &b = m.players[m.frames[i + 1].firstPlayer];
+        const float mps = (b.head.pos[0] - a.head.pos[0]) / (float(m.frames[i + 1].tUs - m.frames[i].tUs) * 1e-6f);
+        CHECK(mps > 2.5f);
+        CHECK(mps < 3.5f);
+    }
+}
+
+TEST_CASE("butter: a damaged chunk costs only itself, a cut file keeps its start, other versions refuse") {
+    const std::string frames = ButterKeyframe() + ButterDelta();
+    SourceMatch m;
+    {
+        std::string bad = Zstd(frames);
+        bad[0] ^= 0x55;
+        TempFile file("bad.butter", Butter({Zstd(frames), bad, Zstd(frames)}, 2));
+        REQUIRE(ReadButter(file.c_str(), m, nullptr).ok);
+        CHECK(m.frames.size() == 4);
+        CHECK(m.stats.badLines == 1);
+    }
+    {
+        const std::string whole = Butter({frames, frames}, 0);
+        TempFile file("cut.butter", whole.substr(0, whole.size() - 9));
+        REQUIRE(ReadButter(file.c_str(), m, nullptr).ok);
+        CHECK(m.frames.size() == 2);
+        CHECK(m.stats.truncatedSource);
+        for (size_t n = 0; n < whole.size(); n += 3) {   // whatever is cut or flipped, it only refuses or reads
+            TempFile part("part.butter", whole.substr(0, n));
+            (void)ReadButter(part.c_str(), m, nullptr);
+            std::string flipped = whole;
+            flipped[n] ^= 0xFF;
+            TempFile flip("flip.butter", flipped);
+            (void)ReadButter(flip.c_str(), m, nullptr);
+        }
+    }
+    std::string v2 = Butter({frames}, 0);
+    v2[0] = 2;
+    TempFile old("v2.butter", v2);
+    CHECK(ReadButter(old.c_str(), m, nullptr).code == ResultCode::Container);
 }
 
 TEST_CASE("fuzz-ish: mutated fixtures and samples never crash and never break the model") {

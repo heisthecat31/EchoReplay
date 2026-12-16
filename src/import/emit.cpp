@@ -284,7 +284,7 @@ Result Emitter::BuildManifest(ManifestBuilder& mb, std::vector<std::string>& doc
     mb.Begin(Stamp(firstFrameUs_), 0, 0);
     const uint8_t md5NotRecorded[16] = {};
     char build[64];
-    const char* kind = match_.kind == SourceKind::Tape ? "tape" : "echoreplay";
+    const char* kind = SourceKindName(match_.kind);
     _snprintf_s(build, sizeof build, _TRUNCATE, "import:%s:v%u", kind,
                 kConverterVersion);
     mb.SetBuild(md5NotRecorded, BuildStringHash64(build), report_.sourceHash);
@@ -569,6 +569,11 @@ void Emitter::EmitStats(const StatRow& row, uint64_t stamp, bool keyframe) {
                                     kPsFillBlocks |
                                     kPsFillAssists | kPsFillSaves | kPsFillInterceptions | kPsFillSteals |
                                     kPsFillCatches | kPsFillPasses | kPsFillShotsTaken);
+    if (row.hasNet) {
+        sr.v.ping = row.ping;
+        sr.v.packetLossRatio = row.packetLoss;
+        sr.fill |= kPsFillPing | kPsFillPacketLoss;
+    }
     rb_.Feed(builder_, kRecPlayerStats, sr);
     statsRefreshUs_[row.slot] = static_cast<int64_t>(stamp);
 }

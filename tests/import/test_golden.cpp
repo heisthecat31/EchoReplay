@@ -375,7 +375,7 @@ TEST_CASE("P5 verify: a native capture's gap fails strict verify; an imported fi
 TEST_CASE("P5 convert refuses with a cause and leaves no output behind") {
     TempOutput out(L"refused.echodemo");
     ConvertReport report;
-    CHECK(Convert(L"x.butter", out.path.c_str(), ConvertOptions{}, report, nullptr).code == ResultCode::BadArguments);
+    CHECK(Convert(L"x.txt", out.path.c_str(), ConvertOptions{}, report, nullptr).code == ResultCode::BadArguments);
     CHECK(Convert(nullptr, out.path.c_str(), ConvertOptions{}, report, nullptr).code == ResultCode::BadArguments);
     const Result missing = Convert(TempPath(L"absent.tape").c_str(), out.path.c_str(), ConvertOptions{}, report, nullptr);
     CHECK_FALSE(missing.ok);

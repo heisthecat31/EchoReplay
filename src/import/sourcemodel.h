@@ -12,7 +12,11 @@
 
 namespace replay::import {
 
-enum class SourceKind : uint8_t { EchoReplay = 1, Tape = 2 };
+enum class SourceKind : uint8_t { EchoReplay = 1, Tape = 2, Butter = 3 };
+
+inline const char* SourceKindName(SourceKind kind) {
+    return kind == SourceKind::Tape ? "tape" : kind == SourceKind::Butter ? "butter" : "echoreplay";
+}
 
 // API game_status; Empty is the "" the API reports on ~8% of frames (Normalise holds the prior phase).
 enum class GameStatus : uint8_t {
@@ -76,6 +80,9 @@ struct SrcPlayer {
     uint16_t stats[kStatCount];
     float possessionTime;
     uint8_t number, level;  // kNotInFrame when this frame does not carry them (tape)
+    bool hasNet;            // ping and packetLoss are the source's (butter)
+    int16_t ping;           // ms
+    float packetLoss;       // 0..1
 };
 
 struct SrcDisc {
